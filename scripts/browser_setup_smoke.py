@@ -15,6 +15,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 
+def open_more_settings(page):
+    """Newer setup pages keep optional fields in one collapsed "More settings" section."""
+    if page.locator("#moreSettings").count():
+        page.locator("#moreSettings").evaluate("(el) => el.open = true")
+
+
 def run(
     source: Path,
     package: str,
@@ -135,10 +141,12 @@ def run(
                     policy = loaded.headers.get("content-security-policy", "")
                     assert "default-src 'none'" in policy and "'unsafe-eval'" not in policy
                     select = "#providerSelect" if codex else "#provider"
-                    page.locator(select).wait_for()
+                    # Without providers the selector may be hidden; it must still exist.
+                    page.locator(select).wait_for(state="attached")
                     assert page.locator(select).is_disabled()
                     page.locator("#addBtn" if codex else "#add").click()
                     # Name, ID, authentication and mode sit under "Advanced: connection details".
+                    open_more_settings(page)
                     page.locator("#connectionDetails summary").click()
                     page.locator("#providerId" if codex else "#id").fill("fixture")
                     page.locator("#displayName").fill("Fixture <b>Provider</b>")
@@ -218,6 +226,7 @@ def run(
                     assert page.locator("#baseUrl").input_value() == "https://example.invalid/v1"
                     assert page.locator("#authMode").input_value() == "bearer"
                     assert page.locator("#runtime_retry_attempts").input_value() == "2"
+                    open_more_settings(page)
                     page.locator("#agentSettings summary").click()
                     assert page.locator("#agentPolicy").input_value() == "selected"
                     page.locator("#agentPolicy").select_option("custom")
@@ -233,6 +242,7 @@ def run(
                     if screenshots:
                         screenshots.mkdir(parents=True, exist_ok=True)
                         page.screenshot(path=str(screenshots / (package + "-agent-editor.png")), full_page=True)
+                    open_more_settings(page)
                     page.locator("#connectionDetails").evaluate("(el) => el.open = true")
                     page.locator("#authMode").select_option("api_key")
                     with page.expect_response(
