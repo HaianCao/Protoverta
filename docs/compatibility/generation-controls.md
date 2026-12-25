@@ -1,52 +1,49 @@
-# Penalties and disabled logprobs
+# Sampling, penalties and log probabilities
 
-These mappings are deliberately route-specific. They do not establish a common
-generation-control contract for every model or all three protocols.
+Settings that a target API does not have are refused. The client profiles leave them out instead. Nothing is filled in for you: a setting you did not send stays unset, unless you declare a default in a [provider profile](provider-profiles.md).
 
-| Explicit input | Target | Behavior |
-|---|---|---|
-| OpenResponses `frequency_penalty` / `presence_penalty` | Chat | Forward the exact finite value in `[-2, 2]`, including zero |
-| Chat penalties | Responses | Reject by default; forward only under an explicit matching Responses penalty contract |
-| Chat penalties | Messages | Reject; no equivalent target control is enabled |
-| OpenResponses penalties | Messages | Reject, including zero; do not emulate by changing instructions |
-| Chat `logprobs=false` or `top_logprobs=0` | Responses | Send `top_logprobs=0` |
-| Responses `top_logprobs=0` | Chat | Send `logprobs=false`; omit top-k because no probabilities are requested |
-| Explicit disabled logprobs from Chat/Responses | Messages | No probability-output field; strict response decoding still rejects actual probability payloads |
-| Chat `logprobs=true`, or Responses probability include | Chat/Responses | Gateway enables [text-logprob translation](text-logprobs.md); bare APIs require `text_logprobs=True` |
-| Enabled probabilities | Messages | Reject before I/O; no equivalent output |
-| Positive top-k without enable/include | Any translated target | Reject the incomplete control combination |
-| Messages input carrying these controls | Chat/Responses | Reject; they are not native Messages controls |
+| Setting | Chat | Responses | Messages |
+| --- | --- | --- | --- |
+| `temperature` | 0 to 2 | 0 to 2 | 0 to 1 |
+| `top_p` | 0 to 1 | 0 to 1 | 0 to 1 |
+| `frequency_penalty`, `presence_penalty` | -2 to 2 | Only with a [profile](provider-profiles.md) that allows them | Refused |
+| Log probabilities | Converted | Converted | Refused |
 
-OpenResponses penalties are an incoming gateway dialect extension from its
-pinned creation schema. Accepting them does not mean the OpenAI Responses API
-or an arbitrary Responses provider accepts them as outgoing controls. Protoverta
-therefore enables penalty forwarding by default only when the target is Chat.
-An exact operator-declared [generation profile](generation-profiles.md) can
-enable a Responses provider dialect with equivalent penalty semantics. This is
-not a declaration about the standard OpenAI Responses API. Bare conversion APIs
-require `responses_penalties=True` and a Responses target for that opt-in.
-Provider/model support remains separate; capability evidence can reject an explicitly
-unsupported control, and verified-route policy still requires matching evidence.
+Values outside these ranges are refused, never adjusted.
 
-Types/ranges are checked before sending. Booleans are not numeric penalties or
-top-k values. Nonfinite numbers, malformed flags, negative top-k, and top-k above
-20 fail. `logprobs=true, top_logprobs=0` still requests selected-token logprobs,
-so it requires enabled text-logprob support. Null/missing controls
-remain absent rather than becoming fabricated defaults.
+## Log probabilities
 
-Generated Responses JSON/SSE snapshots preserve explicit penalties and zero
-top-k from the validated request. The gateway has sent the corresponding
-outgoing controls, and strict decoding does not discard nonempty probability
-data. A bare `request_context` projection describes supplied metadata only;
-callers must validate/send the corresponding request themselves.
+The gateway converts them whenever the client asks:
 
-No probability values are inferred from generated text, and no default penalty
-or top-k is invented. Native passthrough is unchanged. Consequently these
-features do not remove the baseline schema findings for omitted controls.
+- in Chat with `logprobs: true` and optionally `top_logprobs` (0 to 20);
+- in Responses with `include: ["message.output_text.logprobs"]` and optionally `top_logprobs`.
 
-References:
-[official Chat API controls](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create),
-[OpenResponses specification](https://www.openresponses.org/specification), and
-the audit's unchanged pinned `openresponses@8907bc3b7c4300ff5c21fd647cfde9929243afa1`
-creation/resource schemas. Text-logprob translation now checks token/byte
-alignment and streaming snapshots within its documented subset.
+`top_logprobs` without the switch that turns log probabilities on is refused.
+
+Tokens, bytes, scores and their order are kept exactly. The bytes of the tokens must add up to the text of the answer; otherwise the answer fails, because the values would belong to other text. Not every provider meets this.
+
+The library needs the option in each step:
+
+```python
+from protoverta import StreamTranscoder, convert_request, convert_response
+
+request = {
+    "model": "example-model",
+    "input": "Hello",
+    "include": ["message.output_text.logprobs"],
+    "top_logprobs": 2,
+}
+chat_request = convert_request(request, "responses", "chat", text_logprobs=True)
+# Send chat_request to the provider, then:
+response = convert_response(
+    chat_response, "chat", "responses", text_logprobs=True,
+    request_context=request, max_top_logprobs=2,
+)
+stream = StreamTranscoder("chat", "responses", text_logprobs=True, request_context=request)
+```
+
+## Service tier
+
+A `service_tier` that the provider reports (`auto`, `default`, `flex`, `scale`, `priority` or `fast`) is kept between Chat and Responses. In a stream it appears at the end, when it is certain. Other values are left out. Asking for a tier is refused on translated routes.
+
+References: [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create), [Responses](https://developers.openai.com/api/reference/python/resources/responses/methods/retrieve).

@@ -30,11 +30,11 @@ Compaction items and tools that run at Anthropic, such as web search, cannot be 
 
 ## Tool names and namespaces
 
-`--tool-names alias` gives function names that the target cannot hold a short alias, only for that request, and restores the name in the answer. The profiles turn it on; `--tool-names reject` turns it off. See [tool names](tool-names.md).
+`--tool-names alias` gives function names that the target cannot hold a short alias, only for that request, and restores the name in the answer. The profiles turn it on; `--tool-names reject` turns it off. See [tools](tools.md#tool-names).
 
 `--namespace-tools flatten` turns the tool namespaces of Responses into plain functions for Chat and Messages. Names, namespaces and call IDs are restored in the answer, and the namespace description is put before that of each function. Nested namespaces, custom tools and provider-run tools inside a namespace are refused. The default is `reject`.
 
-`--client-tool-search function` offers Codex's tool search as a function; see [custom tools and client search](custom-tools.md).
+`--client-tool-search function` offers Codex's tool search as a function; see [tools](tools.md#codex-tool-search).
 
 ## Mid-conversation instructions
 

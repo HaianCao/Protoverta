@@ -18,14 +18,11 @@ certification
 :caption: Content and tools
 
 images
-reasoning
-custom-tools
-tool-names
+tools
 output-formats
-text-logprobs
+reasoning
+generation-controls
 response-metadata
-service-tier
-counting-caching-media
 ```
 
 ```{toctree}
