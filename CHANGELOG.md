@@ -21,6 +21,11 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 - `RequestAdapter` blamed optional parts of a request that had failed for another
   reason. A part now stays out only once the request works without it, and one
   unreadable picture no longer removes the others.
+- A retry waited a minute although the provider asked for less. The time in
+  `Retry-After` or in the error message is now followed, and doubles while the
+  provider stays busy. `description` beside a generic error message is read too.
+- With a client profile, a model that called a tool by a wrong name repeated the
+  call, because the CLI does not say which tools exist. The result now names them.
 - An unknown error that repeats word for word is reported after two retries
   instead of ten.
 - With a client profile, a conversation was refused for good after an interrupted

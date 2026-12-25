@@ -25,7 +25,8 @@ remain upstream-owned and are not rewritten. Keep raw diagnostics disabled and
 never use private conversations as fixtures.
 
 With a client profile and automatic tool choice, a call to an unknown tool or an
-extra parallel call is passed on, because the CLI answers it itself. So is an
+extra parallel call is passed on, because the CLI answers it itself. The next
+request names the real tools beside the CLI's refusal, so the model can correct the name. So is an
 answer without a call that the client required. Other
 translated tool-policy violations use `tool_policy_violation` and
 `feature=tool_policy`. Before headers they return 502 with
@@ -192,7 +193,7 @@ Each failed attempt is classified by `protoverta.error_classes.classify` from th
 
 | Class | Typical signal | Retried by default |
 |---|---|---|
-| `rate_limit` | 429 other than a used-up allowance, `rate_limit_error` | yes, waiting at least `Retry-After` |
+| `rate_limit` | 429 other than a used-up allowance, `rate_limit_error` | yes, waiting as the provider asks |
 | `overloaded` | 503, 529, `overloaded_error`, "no available channel" | yes |
 | `server` | 500, 502, 504, `api_error` | yes |
 | `network` | connection refused/reset, DNS failure, socket timeout | yes |
@@ -210,7 +211,7 @@ Rules:
 
 - A stream is read until it produces output. Output is never resent; a stream that fails after output reaches the client as it is.
 - An upstream `x-should-retry` header wins over the class: `false` is never retried, `true` always is.
-- Waits are `delay_seconds` ± `jitter` (a fraction), at least the provider's `Retry-After`, and stop after `max_retries` retries, `max_total_seconds` of waiting or the request's total deadline. A deliberate wait does not count against `progress_timeout`.
+- Waits are `delay_seconds` ± `jitter` (a fraction), or what the provider asks for in `Retry-After` or in words such as "try again in 20s". A shorter time than `delay_seconds` is followed too, at least 5 seconds, and doubles with each retry up to `delay_seconds`. Retries stop after `max_retries` retries, `max_total_seconds` of waiting or the request's total deadline. A deliberate wait does not count against `progress_timeout`.
 - A provider that takes a streaming request and then goes silent is asked once more. The first attempt is abandoned after 40% of `progress_timeout` (120 s by default) if not a single byte came, or after the whole `progress_timeout` if there were only comments or metadata. It is sent again without a further wait, and the second attempt gets the whole `progress_timeout` in either case, for models that are merely slow. A second silence is reported as `progress_timeout`.
 - Other local deadlines and client disconnects are never retried. Cancelling the request in the client stops the wait.
 - The last failure reaches the client with `x-should-retry: false`, so the client does not retry it again on top. For `give_up_window_seconds` (30 s) after giving up, further failures are answered at once: clients that resend immediately (Codex reconnects, Claude Code resending a 400 with fewer features) do not run another full cycle each.
