@@ -28,7 +28,7 @@ class AdmissionDenied(Exception):
 
 
 class AdmissionPolicyError(ValueError):
-    """Two gateways use the same budget database and upstream account with different limits."""
+    """Two running gateways use the same budget database and upstream account with different limits."""
 
 
 # How long a transaction waits for the database lock (SQLite busy timeout and
@@ -189,7 +189,12 @@ class SharedAdmission:
             if policy is None:
                 raise AdmissionStorageError("Shared provider budget record is unavailable.")
             if policy[:3] != (self.requests, self.window, self.concurrency):
-                raise AdmissionPolicyError("Conflicting shared budget policy for the same upstream account.")
+                if self._in_use(db, now, policy[1]):
+                    raise AdmissionPolicyError("Conflicting shared budget policy for the same upstream account.")
+                db.execute(
+                    "UPDATE budgets SET requests=?,window=?,concurrency=? WHERE scope=?",
+                    (self.requests, self.window, self.concurrency, self.scope),
+                )
             db.execute(
                 "DELETE FROM attempts WHERE scope=? AND started<=? AND active_until<=?",
                 (self.scope, now - self.window, now),
@@ -210,6 +215,18 @@ class SharedAdmission:
                 raise AdmissionDenied(wait)
             db.execute("INSERT INTO attempts VALUES (?,?,?,?)", (identifier, self.scope, now, now + self.lease))
         return identifier
+
+    def _in_use(self, db: sqlite3.Connection, now: float, window: float) -> bool:
+        """Whether requests counted under the recorded limits still matter.
+
+        When none do, other limits come from a changed setting, not from
+        another gateway that is running with the old ones.
+        """
+        recent = db.execute(
+            "SELECT 1 FROM attempts WHERE scope=? AND (started>? OR active_until>?) LIMIT 1",
+            (self.scope, now - window, now),
+        ).fetchone()
+        return recent is not None
 
     def release(self, identifier: str | None) -> None:
         with self._transaction() as db:

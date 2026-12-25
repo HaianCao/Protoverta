@@ -44,6 +44,19 @@ def test_atomic_reservations_reconcile_unknown_usage_and_policy_conflicts(tmp_pa
     assert quota.reserve(100)
 
 
+def test_a_changed_quota_applies_once_the_old_reservations_no_longer_count(tmp_path):
+    now = [100.0]
+
+    def quota(limit):
+        return SharedTokenQuota(tmp_path / "q.sqlite", "scope", "m", limit=limit, lease=60, clock=lambda: now[0])
+
+    quota(10).reserve(5)
+    with pytest.raises(AdmissionPolicyError):
+        quota(20).reserve(1)
+    now[0] += 61
+    assert quota(20).reserve(20)
+
+
 def test_active_lease_survives_rate_window_and_models_are_separate(tmp_path):
     now = [100.0]
     quota = SharedTokenQuota(

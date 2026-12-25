@@ -57,8 +57,11 @@ across multiple keys cannot be inferred automatically.
 SQLite transactions enforce admission across threads/processes. Rejected work
 gets HTTP 429 and Retry-After without reaching upstream. Each retry consumes a
 new request attempt; release does not refund the rolling-window quota.
-Upstream 429/503 Retry-After creates a shared cooldown. A conflicting policy or
-unusable database fails with 503 rather than bypassing protections.
+Upstream 429/503 Retry-After creates a shared cooldown. Two running gateways
+with different limits for one account conflict: the later one gets 503 until the
+other's requests have left the window. After that, changed limits replace the
+recorded ones. An unusable database also fails with 503 rather than bypassing
+protections.
 Filesystem creation/permission errors are classified as local admission storage
 failures, not upstream transport errors. If storage fails during release after
 an HTTP response is completed, that response is not rewritten; the lease expires

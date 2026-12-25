@@ -52,6 +52,25 @@ def test_different_accounts_do_not_share_and_policy_conflicts_fail_closed(tmp_pa
     b.release(second)
 
 
+def test_changed_limits_apply_once_the_old_requests_no_longer_count(tmp_path):
+    now = [100.0]
+
+    def budget(requests):
+        return SharedAdmission(tmp_path / "quota.sqlite", "a", requests=requests, lease=120, clock=lambda: now[0])
+
+    old, new = budget(40), budget(1)
+    old.acquire()  # A gateway that still runs, or crashed a moment ago.
+    now[0] += 61  # Outside the rate window, but the lease is still active.
+    with pytest.raises(AdmissionPolicyError):
+        new.acquire()
+    now[0] += 61
+    new.release(new.acquire())
+    with pytest.raises(AdmissionDenied):
+        new.acquire()  # The new limit is really in force.
+    with pytest.raises(AdmissionPolicyError):
+        old.acquire()
+
+
 def test_atomic_admission_under_parallel_requests(tmp_path):
     path = tmp_path / "quota.sqlite"
 

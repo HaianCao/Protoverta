@@ -79,11 +79,20 @@ class SharedTokenQuota:
             db.execute(
                 "INSERT OR IGNORE INTO token_policies VALUES (?,?,?)", (storage.scope, self.limit, storage.window)
             )
-            if db.execute("SELECT quota,window FROM token_policies WHERE scope=?", (storage.scope,)).fetchone() != (
-                self.limit,
-                storage.window,
-            ):
-                raise AdmissionPolicyError("Conflicting per-model token quota policy.")
+            quota, window = db.execute(
+                "SELECT quota,window FROM token_policies WHERE scope=?", (storage.scope,)
+            ).fetchone()
+            if (quota, window) != (self.limit, storage.window):
+                if db.execute(
+                    "SELECT 1 FROM token_reservations WHERE scope=? AND (started>? OR active_until>?) LIMIT 1",
+                    (storage.scope, now - window, now),
+                ).fetchone():
+                    raise AdmissionPolicyError("Conflicting per-model token quota policy.")
+                # Nothing counts under the old limit any more: the setting was changed.
+                db.execute(
+                    "UPDATE token_policies SET quota=?,window=? WHERE scope=?",
+                    (self.limit, storage.window, storage.scope),
+                )
             db.execute(
                 "DELETE FROM token_reservations WHERE scope=? AND started<=? AND active_until<=?",
                 (storage.scope, now - storage.window, now),
