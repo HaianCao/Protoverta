@@ -38,13 +38,9 @@ observability
 
 ```{toctree}
 :maxdepth: 1
-:caption: Provider descriptions
+:caption: Describing a provider
 
 capabilities
-route-evidence
+provider-profiles
 catalogs
-advanced-adapters
-generation-controls
-generation-profiles
-sampling-profiles
 ```
