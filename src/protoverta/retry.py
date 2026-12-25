@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Protocol, Self, TypeVar
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
-from .error_classes import ErrorClass, RetryPolicy, classify, describe
+from .error_classes import ErrorClass, RetryPolicy, classify, describe, named_wait
 from .resources import ClientDisconnected, DeadlineExceeded, NoAnswer
 from .sse import SSEParser
 
@@ -333,7 +333,10 @@ class RetryRun:
             return False
         if not self.state.may_retry(policy.give_up_window_seconds):
             return False
-        delay = 0.0 if at_once else policy.delay(retry_after(headers))
+        asked = retry_after(headers)
+        if asked is None:
+            asked = named_wait(reason)
+        delay = 0.0 if at_once else policy.delay(asked, self.retries)
         if self.waited + delay > policy.max_total_seconds or delay >= self.time_left() - 1:
             return False
         self.retries += 1

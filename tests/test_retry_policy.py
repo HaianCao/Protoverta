@@ -11,8 +11,8 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 from protoverta.core import Protocol
-from protoverta.error_classes import DEFAULT_RETRY_CLASSES, RetryPolicy, classify, describe
-from protoverta.retry import _stream_verdict
+from protoverta.error_classes import DEFAULT_RETRY_CLASSES, RetryPolicy, classify, describe, named_wait
+from protoverta.retry import RetryRun, RetryState, _stream_verdict
 from protoverta.server import GatewayConfig, GatewayHTTPServer, make_handler
 from protoverta.sse import SSEEvent
 
@@ -174,7 +174,36 @@ def test_retry_hints_and_delay():
     assert not policy.retryable("auth", 401)
     assert policy.delay() == pytest.approx(72)
     assert policy.delay(retry_after=120) == 120
+    assert [policy.delay(10, retries) for retries in range(5)] == [10, 20, 40, pytest.approx(72), pytest.approx(72)]
+    assert policy.delay(retry_after=0) == 5
+    assert RetryPolicy(delay_seconds=0).delay(0) == 0
     assert not RetryPolicy(enabled=False).retryable("server", 500)
+
+
+@pytest.mark.parametrize(
+    ("message", "seconds"),
+    [
+        ("All slots are busy. Please retry in 10 seconds (exponential backoff if it repeats).", 10),
+        ("Rate limit reached. Please try again in 1m30.5s.", 90.5),
+        ("Please try again in 120ms. Visit the limits page.", 0.12),
+        ("Try again after 2 hours", 7200),
+        ("Retry in 250 milliseconds", 0.25),
+        ("Please try again in a moment", None),
+        ("retry in 3 steps", None),
+        ("", None),
+    ],
+)
+def test_waits_named_in_the_message(message, seconds):
+    assert named_wait(message) == (None if seconds is None else pytest.approx(seconds))
+
+
+def test_the_description_beside_a_generic_message_is_read():
+    body = {"code": 529, "message": "Server error", "description": "Server overloaded. Please retry in 10 seconds."}
+    waits = []
+    run = RetryRun(RetryPolicy(jitter=0), RetryState(), None, waits.append)
+    while run.again(classify(529, body), describe("overloaded", 529, body), status=529):
+        pass
+    assert waits == [10, 20, 40] + [60] * 7
 
 
 # --- Gateway integration -------------------------------------------------

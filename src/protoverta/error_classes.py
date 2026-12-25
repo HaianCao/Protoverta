@@ -214,6 +214,15 @@ def prompt_too_long(status: int | None, body: object, asked: int | None = None) 
     return kind in _CONTEXT_CODES or bool(_PROMPT_TOO_LONG.search(text) and not _OUTPUT_LIMIT.search(text))
 
 
+_AMOUNT = re.compile(r"(\d{1,6}(?:\.\d{1,9})?)\s*(milli|ms|h|m|s)", re.IGNORECASE)
+_NAMED_WAIT = re.compile(
+    r"\b(?:retry|try again) (?:in|after) ((?:\d{1,6}(?:\.\d{1,9})?\s*"
+    r"(?:milliseconds?|ms|hours?|h|minutes?|min|m|seconds?|sec|s)(?![a-z])\s*)+)",
+    re.IGNORECASE,
+)
+_UNIT_SECONDS = {"milli": 0.001, "ms": 0.001, "s": 1, "m": 60, "h": 3600}
+
+
 def _provider_reason(error: dict[object, object]) -> str:
     """The provider's own words, which OpenRouter puts beside a generic message."""
     metadata = error.get("metadata")
@@ -267,10 +276,18 @@ def error_detail(body: object) -> tuple[str, str]:
         error = payload
     kind = next((value for key in ("code", "type") if isinstance(value := error.get(key), str) and value), "")
     text = _wording(error)
-    reason = _provider_reason(error)
-    if reason and reason not in text:
-        text = f"{text}: {reason}" if text else reason
+    for reason in (_provider_reason(error), error.get("description")):
+        if isinstance(reason, str) and reason and reason not in text:
+            text = f"{text}: {reason[:500]}" if text else reason[:500]
     return kind.lower(), text
+
+
+def named_wait(message: str) -> float | None:
+    """Seconds from wording such as "try again in 1m30s", for providers without ``Retry-After``."""
+    found = _NAMED_WAIT.search(message)
+    if found is None:
+        return None
+    return sum(float(amount) * _UNIT_SECONDS[unit.lower()] for amount, unit in _AMOUNT.findall(found[1]))
 
 
 def classify(
@@ -340,12 +357,17 @@ def _classes(values: Iterable[object], name: str) -> frozenset[ErrorClass]:
     return frozenset(result)
 
 
+#: Seconds between attempts at least, whatever the provider names.
+_SHORTEST_WAIT = 5.0
+
+
 @dataclass(frozen=True, slots=True)
 class RetryPolicy:
     """How long to keep resending one request whose provider attempt failed.
 
-    Attempts wait ``delay_seconds`` (± ``jitter`` as a fraction, at least the
-    provider's ``Retry-After``) and stop after ``max_retries`` retries or
+    Attempts wait ``delay_seconds`` (± ``jitter`` as a fraction), or as long as
+    the provider asks for. When that is shorter, each further retry waits twice
+    as long, up to ``delay_seconds``. They stop after ``max_retries`` retries or
     ``max_total_seconds`` of waiting. ``skip_status`` keeps older configs
     working: those statuses are never retried whatever their class.
     """
@@ -419,13 +441,18 @@ class RetryPolicy:
             return False
         return hint == "true" or error_class in self.retry_classes
 
-    def delay(self, retry_after: float | None = None) -> float:
-        base = self.delay_seconds * (1 + self.jitter * (2 * self.random() - 1))
-        return max(0.0, base, retry_after or 0.0)
+    def delay(self, retry_after: float | None = None, retries: int = 0) -> float:
+        """Seconds before the next attempt, after ``retries`` earlier ones."""
+        usual = self.delay_seconds * (1 + self.jitter * (2 * self.random() - 1))
+        if retry_after is None:
+            return usual
+        if retry_after >= usual:
+            return retry_after
+        return min(usual, max(retry_after, _SHORTEST_WAIT) * 2.0 ** min(retries, 10))
 
 
 def describe(error_class: ErrorClass, status: int | None, body: object) -> str:
     """One bounded log line: class, status and the provider's message."""
     _, message = error_detail(body)
     label = f"HTTP {status}" if status is not None else "no HTTP answer"
-    return f"{error_class} ({label}){': ' + ' '.join(message.split())[:200] if message else ''}"
+    return f"{error_class} ({label}){': ' + ' '.join(message.split())[:300] if message else ''}"
