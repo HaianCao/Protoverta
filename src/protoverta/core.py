@@ -972,6 +972,21 @@ def _check_turns(request: Request, target: Protocol, *, messages_mid_system: boo
                 results.add(part.call_id)
 
 
+def _join_user_turns(turns: list[Turn]) -> list[Turn]:
+    """One user message for the results of parallel calls and the text after them.
+
+    Anthropic joins such messages itself; servers that copy its API may insist
+    that the next message answers every call.
+    """
+    joined: list[Turn] = []
+    for turn in turns:
+        if joined and turn.role == joined[-1].role == "user":
+            joined[-1] = Turn("user", [*joined[-1].parts, *turn.parts])
+        else:
+            joined.append(turn)
+    return joined
+
+
 def _check_mid_system_placement(turns: list[Turn]) -> None:
     """Validate Anthropic's text-only mid-system placement, never relocate it."""
     pending: set[str] = set()
@@ -1239,7 +1254,8 @@ def convert_request(
     """Convert JSON input, including stream requests; reject unsupported semantics.
 
     ``arrange_history`` lets a Chat target reorder turns it cannot hold as
-    written (see :mod:`protoverta.chat_layout`) instead of rejecting them.
+    written (see :mod:`protoverta.chat_layout`) instead of rejecting them. For
+    a Messages target it joins consecutive user turns.
     """
     source, target = Protocol(source), Protocol(target)
     if type(responses_penalties) is not bool:
@@ -1304,6 +1320,8 @@ def convert_request(
         from .chat_layout import arrange_for_chat
 
         request.turns = arrange_for_chat(request.turns)
+    elif arrange_history and target == Protocol.MESSAGES:
+        request.turns = _join_user_turns(request.turns)
     _check_turns(request, target, messages_mid_system=messages_mid_system)
     output = CODECS[target].encode_request(request)
     if responses_penalties:

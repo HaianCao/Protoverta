@@ -67,7 +67,7 @@ def decode_pdf(block: Any, source: str) -> PDF:
             or any(ord(c) < 32 or ord(c) == 127 or c in "/\\" for c in filename)
         ):
             raise ConversionError("invalid portable PDF filename")
-    if not isinstance(data, str) or len(data) > 8 * 1024 * 1024:
+    if not isinstance(data, str) or len(data) > 32 * 1024 * 1024:
         raise ConversionError("PDF inline data exceeds supported bounds")
     try:
         raw = base64.b64decode(data, validate=True)
