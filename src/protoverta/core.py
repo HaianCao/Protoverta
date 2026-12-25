@@ -1754,9 +1754,8 @@ def _encode_responses_result(result: Result, content: _ResultContent) -> dict[st
         "error": None,
         "incomplete_details": {"reason": "max_output_tokens"} if result.finish_reason == "length" else None,
     }
-    # Facts about this newly generated, non-persisted Responses envelope.
-    # Request context can restore actual instructions/limits at the gateway;
-    # provider sampling defaults and token details must remain unknown.
+    # Facts about this new response, which is not stored. The gateway restores the instructions and
+    # limits of the request; the provider's sampling defaults and token details stay unknown.
     out.update(generated_response_metadata())
     if result.service_tier is not None:
         out["service_tier"] = _reported_service_tier(result.service_tier)

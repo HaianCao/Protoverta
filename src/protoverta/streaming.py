@@ -53,7 +53,7 @@ class UnsupportedReasoningError(StreamError):
     """A known reasoning feature has no enabled, lossless target mapping."""
 
     def __init__(self) -> None:
-        # Fixed text only: upstream field values must not enter client errors.
+        # Fixed text: values from the provider must not reach the client's error message.
         super().__init__(
             "unsupported reasoning output (reasoning_content/thinking/opaque state) under the current strict policy"
         )
@@ -226,9 +226,8 @@ class StreamDecoder:
         if type(omit_reasoning) is not bool:
             raise TypeError("omit_reasoning must be a boolean")
         self.public_reasoning = public_reasoning
-        # Explicit policy: reasoning the client did not ask for (and that this
-        # route cannot represent) is dropped instead of failing the request.
-        # Nothing is fabricated or forwarded; ``omitted_reasoning`` records it.
+        # Reasoning that the client did not ask for and this route cannot carry is dropped instead
+        # of failing the request. ``omitted_reasoning`` records it.
         self.omit_reasoning = omit_reasoning
         self.omitted_reasoning = False
         self.reasoning_closed = False
@@ -972,8 +971,8 @@ class StreamDecoder:
             raise StreamError("incomplete Responses item in completed response")
         usage = _obj(response.get("usage") or {}, "Responses usage")
         self._usage(usage)
-        # Created snapshots may still describe a requested processing mode.
-        # Only the terminal response supplies the final reported tier.
+        # The first event may still name the mode that was asked for; only the last one reports the
+        # tier used.
         self._tier(response.get("service_tier"))
         return self._complete(reason)
 

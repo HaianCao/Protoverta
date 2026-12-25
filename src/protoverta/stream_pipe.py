@@ -477,8 +477,7 @@ class StreamValidator:
                 except StreamError:
                     raise
                 except ValueError as exc:
-                    # Keep guard faults in the stream taxonomy so a gateway
-                    # that already sent SSE headers reports an SSE error.
+                    # Reported as a stream error, because the SSE headers may already be sent.
                     raise StreamError(f"native stream guard rejected an event: {type(exc).__name__}") from exc
             wire = encode_sse(event.event, event.data, id=event.id)
             if self.decoder.ended:

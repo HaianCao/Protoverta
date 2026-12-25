@@ -170,8 +170,8 @@ def count_input(
         return result.input_tokens, "utf8-json-byte-estimate"
     payload = copy.deepcopy(body)
     if source != config.upstream_protocol:
-        # Generation-only budget is required by Messages conversion, then removed
-        # before the native counting API. Never execute a generation as a fallback.
+        # Converting to Messages needs an output limit, which the counting API does not take. A
+        # generation is never started as a substitute.
         payload.setdefault("max_output_tokens" if source == Protocol.RESPONSES else "max_tokens", 1)
         payload = convert_request(payload, source, config.upstream_protocol)
     if config.provider_profiles is not None:

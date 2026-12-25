@@ -84,7 +84,7 @@ class SnapshotModel:
                     retires_at=None,
                 )
             return result
-        # No invented created/owned_by/context/effort metadata.
+        # Dates, owners, context sizes and effort levels are not known, so they are not reported.
         return {"id": self.id, "object": "model", "display_name": self.display_name, "capability_status": "unknown"}
 
 
@@ -116,7 +116,7 @@ class ModelSnapshot:
         """Explicit session IDs only; absent display names remain exact IDs."""
         if not isinstance(identifiers, tuple) or len(identifiers) > MAX_MODELS:
             raise ValueError("snapshot IDs must be a bounded tuple")
-        # Validate before deduplication so malformed/unhashable input fails safely.
+        # Entries are checked first, because an unhashable one would break the deduplication.
         entries = tuple(SnapshotModel(value, value) for value in identifiers)
         seen: set[str] = set()
         unique: list[SnapshotModel] = []

@@ -49,8 +49,7 @@ ERROR_CLASSES: tuple[ErrorClass, ...] = (
     "unknown",
 )
 
-# Transient failures, plus errors whose cause is not known: the original
-# request ("many other red errors should be retried") is kept for those.
+# Transient failures, and errors whose cause is not known: some of those pass as well.
 DEFAULT_RETRY_CLASSES: frozenset[ErrorClass] = frozenset(
     {"rate_limit", "overloaded", "server", "network", "stream_interrupted", "backend_mismatch", "unknown"}
 )

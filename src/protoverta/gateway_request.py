@@ -169,8 +169,8 @@ class PreparedRequest:
             ),
             arrange_history=config.client_profile != "strict",
         )
-        # Unlike a bare response converter, the gateway has the actual outbound
-        # request: no structured-output setting means unconstrained text.
+        # The request to the provider is known here: without a setting for structured output, the
+        # text is unconstrained.
         if protocol == Protocol.RESPONSES and decode_output_format(outbound, target) is None:
             report["text"] = {"format": {"type": "text"}}
         self.outbound = cache.restore(outbound) if config.prompt_caching == "ephemeral" else outbound
@@ -183,8 +183,8 @@ class PreparedRequest:
             client_checks_calls=self.config.client_profile != "strict",
         )
         if not self.tool_policy.allowed:
-            # No callable catalog is sent. Enforce no calls locally without
-            # sending unsupported tool flags to bare models.
+            # No tools are sent, so tool settings are left out too: some models refuse them. Calls
+            # are refused locally.
             self.outbound.pop("tool_choice", None)
             self.outbound.pop("parallel_tool_calls", None)
         if self.protocol == Protocol.RESPONSES:

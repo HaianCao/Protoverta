@@ -498,8 +498,8 @@ class StreamEncoder:
             }
         self.output.append(item)
         if kind == "tool_search":
-            # No documented search-argument delta wire. Hold only this bounded
-            # call until it is a complete object, not the entire response.
+            # The API has no event for partial search arguments, so this one call is held until it
+            # is complete.
             return events
         events.append(self._response_event("response.output_item.added", output_index=index, item=item.copy()))
         return events

@@ -57,7 +57,7 @@ class ContextAssessment:
 
 
 def _has_media(body: dict[str, Any]) -> bool:
-    # Inspect input content, never tool schemas (which may have fields named image).
+    # Only input content counts: a tool schema may have a field named image.
     pending = [body.get(key) for key in ("input", "messages", "system")]
     while pending:
         item = pending.pop()
@@ -108,7 +108,7 @@ def assess_context(
         if not isinstance(count, TokenCount):
             raise ConversionError("operator token counter must return TokenCount")
     elif not _has_media(body):
-        # Retain every field; do not rewrite/truncate history to fit a budget.
+        # Every field stays: the history is not shortened to fit a budget.
         count = TokenCount(len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")))
     if policy == "exact" and (count is None or not count.exact):
         raise ConversionError("exact context preflight requires a verified operator counter")

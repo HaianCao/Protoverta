@@ -166,10 +166,9 @@ def prepare_codex_request(
         kept = [item for item in result["input"] if not _opaque_reasoning(item, public_reasoning)]
         result["input"] = _portable_history(kept)
     if target == Protocol.CHAT and isinstance(result.get("input"), list):
-        # Codex may replay a whitespace-only assistant placeholder between a
-        # function call and its result. Chat cannot represent this ordering.
-        # This explicit client profile omits only those validated placeholders;
-        # meaningful text, annotations and unknown features still fail strictly.
+        # Codex may repeat an assistant message of only whitespace between a call and its result, an
+        # order Chat cannot hold. Only such messages are left out here; text, annotations and
+        # unknown features are checked as usual.
         inputs: list[Any] = []
         after_call = False
         for item in result["input"]:

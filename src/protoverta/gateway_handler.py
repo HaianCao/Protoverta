@@ -298,7 +298,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def parse_request(self) -> bool:
         parsed = super().parse_request()
         if parsed:
-            # Headers are complete; the body follows the request budget.
+            # The headers are complete; the body follows the request budget.
             self._deadline_input.header_deadline = None
         return parsed
 
@@ -306,7 +306,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         try:
             super().handle()
         except ConnectionError:
-            # Early request-line/header disconnects have no POST trace yet.
+            # A client that left before its headers were complete has no trace yet.
             return
 
     def log_message(self, format: str, *args: object) -> None:
@@ -564,7 +564,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _request_length(self) -> int | None:
         """The body size; None once the client was told why there is none."""
-        # One unambiguous framing mode; never interpret chunked input as JSON.
+        # Exactly one way to frame the body, so that chunked input is never read as JSON.
         if self.headers.get_all("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) > 1:
             self._error(400, "ambiguous or unsupported request framing", phase="request")
             return None
@@ -931,8 +931,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self._trace.mark_first_payload()
                 writer.start()
 
-        # Do not commit HTTP 200 for metadata-only starts. Reject an unsupported
-        # first content block as a non-retryable HTTP error, without buffering text.
+        # HTTP 200 is sent only once there is content. A first block that is not supported can then
+        # still be answered with an HTTP error.
         initial = bytearray()
         try:
             while chunk := budget.read(response, 4096 if hasattr(response, "read1") else 1, streaming=True):
@@ -949,7 +949,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                         continue
                 write(bytes(initial))
                 initial.clear()
-            writer.close()  # No keepalive may follow a terminal/error event.
+            writer.close()  # No keepalive may follow the last event.
             write(bytes(initial) + pipeline.finish())
             self._trace_stream(pipeline.decoder)
         except (StreamError, UnicodeError, OSError, HTTPException) as exc:
@@ -985,8 +985,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def _trace_stream(self, decoder: Any) -> None:
         """Record how a stream that was relayed to its end turned out."""
         if getattr(decoder, "upstream_error", False):
-            # A native upstream failure event was forwarded verbatim; the
-            # request did not succeed even though HTTP said 200.
+            # The provider's failure event was passed on unchanged; the request failed although HTTP
+            # said 200.
             self._trace.outcome = "upstream_http"
             self._trace.phase = "upstream"
             return

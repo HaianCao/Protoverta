@@ -48,7 +48,8 @@ class GatewayHTTPServer(ThreadingHTTPServer):
 
     def __init__(self, address: tuple[str, int], handler: Any) -> None:
         self._connections = threading.BoundedSemaphore(handler.connection_limit)
-        # Separate small bound for over-capacity replies; beyond it, close.
+        # A small limit of its own for answers sent when the server is full; beyond it, connections
+        # are closed.
         self._rejections = threading.BoundedSemaphore(8)
         self._active_clients: set[socket.socket] = set()
         self._request_budgets: dict[socket.socket, RequestBudget] = {}
@@ -160,8 +161,8 @@ class GatewayHTTPServer(ThreadingHTTPServer):
             finally:
                 client.close()
         with self._clients_changed:
-            # One shared bound, not a per-client wait multiplied by fan-out.
-            # OS DNS/arbitrary injected transports remain non-preemptible.
+            # One time limit for all of them together. DNS lookups and injected transports cannot be
+            # interrupted.
             self._clients_changed.wait_for(lambda: not self._active_clients, timeout=2)
         release_storage = getattr(self.RequestHandlerClass, "release_storage", None)
         if release_storage is not None:

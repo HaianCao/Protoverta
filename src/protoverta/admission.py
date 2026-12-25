@@ -31,11 +31,9 @@ class AdmissionPolicyError(ValueError):
     """Two running gateways use the same budget database and upstream account with different limits."""
 
 
-# How long a transaction waits for the database lock (SQLite busy timeout and
-# the local writer lock). One connection is kept per SharedAdmission in WAL
-# mode; on Windows, file scanners can still briefly hold the database or its
-# log, and a 1 s wait rejected healthy requests on CI runners. Contention beyond
-# this bound fails closed with AdmissionStorageError.
+# How long a transaction waits for the database lock and for the other threads of this process. On
+# Windows, file scanners can hold the database or its log for a moment. When the wait is over, the
+# request fails with AdmissionStorageError.
 STORAGE_WAIT_SECONDS = 5.0
 
 
@@ -88,12 +86,10 @@ class SharedAdmission:
             self.path, timeout=STORAGE_WAIT_SECONDS, isolation_level=None, check_same_thread=False
         )
         try:
-            # WAL keeps one log file instead of creating and deleting a rollback
-            # journal on every write; on Windows that create/delete is what file
-            # scanners stall on. The mode is stored in the database file, and
-            # older processes on the same file follow it. If the filesystem or
-            # a concurrent connection refuses WAL, keep the current mode and its
-            # full sync; NORMAL is only corruption-safe under WAL.
+            # WAL keeps one log file instead of creating and deleting a journal on every write,
+            # which file scanners on Windows slow down. The mode is stored in the database, so older
+            # processes follow it. If WAL is refused, the current mode and its full sync stay:
+            # NORMAL is only safe against corruption under WAL.
             mode = connection.execute("PRAGMA journal_mode=WAL").fetchone()
             if mode is not None and str(mode[0]).lower() == "wal":
                 connection.execute("PRAGMA synchronous=NORMAL")
@@ -113,9 +109,8 @@ class SharedAdmission:
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
-        # Serialize local writers BEFORE SQLite's busy wait. Several handler
-        # threads spinning on independent connections can starve each other.
-        # Other processes remain coordinated by SQLite; contention fails closed.
+        # Local writers take turns before SQLite's busy wait: threads that spin on separate
+        # connections can starve each other. SQLite coordinates the other processes.
         if not self._local_lock.acquire(timeout=STORAGE_WAIT_SECONDS):
             raise AdmissionStorageError("Shared provider budget storage is unavailable.")
         try:
@@ -131,11 +126,10 @@ class SharedAdmission:
 
     @contextmanager
     def _database_transaction(self) -> Iterator[sqlite3.Connection]:
-        # One connection is reused across transactions (always under the local
-        # lock). Opening and closing per transaction cost more than the write
-        # itself and, in WAL mode, the last close also checkpoints and deletes
-        # the log. A storage failure discards the connection; a policy outcome
-        # (for example AdmissionDenied) rolls back and keeps it.
+        # One connection serves all transactions, always under the local lock. Opening one each time
+        # costs more than the write, and closing the last one in WAL mode also deletes the log. A
+        # storage failure discards the connection; a policy outcome such as AdmissionDenied rolls
+        # back and keeps it.
         connection = None
         try:
             try:

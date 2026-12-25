@@ -102,11 +102,11 @@ def restore_request_context(result: dict[str, Any], request: dict[str, Any]) -> 
                 snapshot[name] = copy.deepcopy(request[name])
         for tool in snapshot.get("tools", []):
             if isinstance(tool, dict) and tool.get("type") == "function":
-                # The response metadata schema permits unknown/unset values as
-                # null. Do not infer provider defaults (especially strictness).
+                # The response format allows null for values that are not known, such as a
+                # provider's defaults.
                 for name in ("description", "parameters", "strict"):
                     tool.setdefault(name, None)
-        snapshot["store"] = False  # This gateway does not persist Responses.
-        snapshot["background"] = False  # Request runs in this HTTP exchange.
-        snapshot["previous_response_id"] = None  # Opaque references are rejected.
+        snapshot["store"] = False  # This gateway stores no responses.
+        snapshot["background"] = False  # A request ends with its HTTP exchange.
+        snapshot["previous_response_id"] = None  # References to stored responses are refused.
     return mapped

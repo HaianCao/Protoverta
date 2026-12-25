@@ -37,8 +37,8 @@ _FEATURES = {
 
 
 def _journals(root: Path) -> tuple[list[Path], bool]:
-    # Inspect at most 512 directory entries, including unrelated filenames.
-    # A crowded directory yields a bounded sample, never a global newest claim.
+    # At most 512 directory entries are read, unrelated files included. A crowded folder gives a
+    # sample, not certainly the newest session.
     paths: list[tuple[float, Path]] = []
     limited = False
     with os.scandir(root) as entries:
@@ -102,15 +102,15 @@ class _JournalSink:
             self.stream.write(json.dumps({"kind": "protoverta-summary", "dropped_records": dropped}) + "\n")
             self.stream.flush()
         except (OSError, ValueError):
-            pass  # Optional diagnostics cannot change request success/failure.
+            pass  # Diagnostics must not change the outcome of a request.
         finally:
             self.stream.close()
 
     def close(self) -> None:
         with self.lock:
             self.stopping.set()
-        # Never close a stream from under a blocked writer. It remains daemon-
-        # owned and closes when the filesystem call returns; no durable guarantee.
+        # The stream is not closed while a writer may be blocked in it. The daemon thread closes it
+        # when the file system returns; nothing is guaranteed to reach the disk.
         self.thread.join(timeout=0.25)
 
 
@@ -118,7 +118,7 @@ class _JournalSink:
 def diagnostic_journal(directory: str | PathLike[str]) -> Iterator[_JournalSink]:
     root = Path(directory).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
-    # Only our fixed-name, non-symlink journals with the ownership header qualify.
+    # Only regular files with the fixed name pattern and the ownership header qualify.
     journals, _ = _journals(root)
     for path in journals[31:]:
         try:

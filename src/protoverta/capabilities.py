@@ -52,8 +52,7 @@ POLICY_VALUES = {
     "public_reasoning": (False, True),
     "reasoning_output": ("reject", "omit"),
 }
-# Policies added after route evidence schema 3 shipped. Records written before
-# them were necessarily produced under the then-only behaviour.
+# Policies added after route evidence schema 3. Records without them were made under these values.
 _POLICY_DEFAULTS = {"reasoning_output": "reject"}
 
 
@@ -290,8 +289,7 @@ def request_features(body: dict[str, Any], protocol: Protocol | str) -> frozense
             if protocol == Protocol.MESSAGES or isinstance(detail, dict) and detail.get("strict") is True:
                 features.add("strict_json_schema")
 
-    # Inspect message content only: tool schemas may themselves use an image
-    # property and must not be mistaken for a multimodal request.
+    # Only message content counts: a tool schema may have a property named image.
     def contains_image(value: Any) -> bool:
         if isinstance(value, list):
             return any(contains_image(item) for item in value)
