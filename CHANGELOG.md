@@ -15,6 +15,12 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   other HTTP clients.
 
 ### Fixed
+- A client that left while a failed stream waited for its retry kept its shared
+  concurrency slot until the lease ran out. Nothing is held during the wait now.
+- Changing a shared request or token limit made every request fail with 503 until
+  the database was deleted. The new limits apply once the old ones are unused.
+- An answer with a tool call written as text could stall the gateway for minutes
+  when the model left out a closing tag.
 - When a provider took a request and never answered, the CLI waited five minutes
   and then failed. A streaming request is now sent once more, after two minutes
   if not a single byte came.
