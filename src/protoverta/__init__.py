@@ -4,7 +4,7 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _version
 
 try:
-    __version__ = _version("protoverta")
+    __version__: str = _version("protoverta")
 except PackageNotFoundError:  # Imported from a source tree without installation.
     __version__ = "0+unknown"
 

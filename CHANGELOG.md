@@ -8,6 +8,9 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 ## [Unreleased]
 
 ### Fixed
+- Requests to providers now carry the name `Protoverta/<version>`. Several
+  providers' website firewalls block Python's default name (Cloudflare error
+  1010), which looked like a rejected key.
 - A conversation that outgrew the model's context window stayed stuck: the
   provider's wording reached Claude Code and Codex unrecognized, so neither
   compacted. The gateway now reports it in the form each client acts on.

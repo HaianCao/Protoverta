@@ -36,6 +36,7 @@ from .core import (
     convert_request,
     convert_response,
 )
+from .discovery import USER_AGENT
 from .error_classes import RetryPolicy, error_detail, prompt_too_long
 from .errors import UnsupportedFeatureError
 from .failures import FailurePhase, gateway_failure
@@ -1450,6 +1451,8 @@ def make_handler(
             headers = {
                 "Content-Type": "application/json",
                 "Accept": "text/event-stream" if streaming else "application/json",
+                # Some providers' firewalls block Python's default name.
+                "User-Agent": USER_AGENT,
             }
             if config.auth_style == "bearer":
                 headers["Authorization"] = f"Bearer {config.upstream_api_key}"

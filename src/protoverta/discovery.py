@@ -14,9 +14,13 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from . import __version__
 from .capabilities import _prefix
 from .resources import RequestBudget, attach_budget, positive_number
 from .transport import DeadlineHTTPHandler, DeadlineHTTPSHandler
+
+# Some providers' firewalls block Python's default name.
+USER_AGENT = f"Protoverta/{__version__}"
 
 
 class CatalogError(ValueError):
@@ -334,7 +338,7 @@ def fetch_catalog(
             if cursor is not None and policy.pagination == "after_id":
                 query["after_id"] = cursor
             url = base + policy.path + ("?" + urlencode(query) if query else "")
-            request = Request(url, headers=dict(headers), method="GET")
+            request = Request(url, headers={"User-Agent": USER_AGENT, **headers}, method="GET")
             attach_budget(request, budget)
             with opener(request, timeout=budget.remaining()) as response:
                 raw = bytearray()

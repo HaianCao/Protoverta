@@ -12,7 +12,7 @@ from urllib.request import Request, build_opener
 
 from .context import TokenCount, _has_media, assess_context
 from .core import Protocol, convert_request
-from .discovery import _NoRedirect
+from .discovery import USER_AGENT, _NoRedirect
 from .errors import ConversionError
 from .resources import RequestBudget, attach_budget
 from .transport import DeadlineHTTPHandler, DeadlineHTTPSHandler
@@ -92,7 +92,7 @@ class NativeTokenCounter:
         for key in ("stream", "max_tokens", "max_output_tokens", "max_completion_tokens", "store"):
             payload.pop(key, None)
         endpoint = "/messages/count_tokens" if protocol == Protocol.MESSAGES else "/responses/input_tokens"
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": USER_AGENT}
         headers["x-api-key" if config.auth_style == "x-api-key" else "Authorization"] = (
             config.upstream_api_key if config.auth_style == "x-api-key" else "Bearer " + config.upstream_api_key
         )

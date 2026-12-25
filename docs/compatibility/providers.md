@@ -21,6 +21,10 @@ has the same headings: endpoints, tested models, recommended settings, limits.
 | TokenHarbor | `deepseek-v4.1-flash:free` | Chat, Responses, Messages | Tool loop passed on all three (Responses needs 0.3.0a11) | Tool loop passed on all three |
 | AgentRouter | `gpt-5.6-sol` | Responses (direct only) | Not usable through the gateway | Direct mode: tool loop passes (2026-11-07) |
 
+| AgentRouter | `gpt-6.3-astra` | Responses (direct only) | Not usable | Direct mode: tool loop passes (2026-12-25) |
+| ChatflowsAI, OmniAI | none yet | Responses only | Provider had no capacity (2026-12-25) | Provider had no capacity (2026-12-25) |
+| OpenMinds | none yet | Not known | Service paused (2026-12-25) | Service paused (2026-12-25) |
+
 "Gateway tool loop passed" rows were verified with a scripted client of the
 same wire shape (two-turn tool loop through the real provider), not the CLI.
 
@@ -79,12 +83,16 @@ output the client cannot represent is omitted, never fabricated.
 
 ## NVIDIA NIM (integrate.api.nvidia.com)
 
-- **Endpoint:** `https://integrate.api.nvidia.com/v1/chat/completions` only
-  (Chat). Bearer authentication.
+- **Endpoints:** `https://integrate.api.nvidia.com/v1` serves Chat Completions
+  for every chat model. Some models also answer Responses, and none that were
+  tried answer Messages (2026-12-25). Bearer authentication.
 - **Tested models:** `minimaxai/minimax-m3.1-flash`,
   `deepseek-ai/deepseek-v4.1-flash`, `z-ai/glm-5.3-flash`.
 - **Recommended:** gateway mode, protocol `chat`, automatic reasoning.
 - **Limits:**
+  - Codex in Direct mode with protocol `responses` fails with "Unsupported
+    Responses tools type 'web_search'": NVIDIA accepts function tools only.
+    Use the recommended settings instead.
   - `minimax-m3.1-flash` and `glm-5.3-flash` **ignore** `reasoning_effort: none`
     and still stream `reasoning_content`.
   - `deepseek-v4.1-flash` honours `none`, `low` and `high` but answers
@@ -117,6 +125,9 @@ output the client cannot represent is omitted, never fabricated.
     part metadata" (HTTP 502), which breaks Claude Code on the Responses route.
     Requesting logprobs from the Responses endpoint still fails, because none
     are returned there.
+  - Free models answer HTTP 403 "Please confirm free-model data sharing in your
+    dashboard" until the account owner agrees to that on the TokenHarbor
+    website. The key itself is fine.
   - The reported model name drops the `:free` suffix (`deepseek-v4.1-flash`);
     this is accepted.
 
@@ -133,12 +144,37 @@ output the client cannot represent is omitted, never fabricated.
     `direct` (Codex talks to AgentRouter itself). On 2026-11-07, `codex-ca exec`
     with Codex 0.167.0 completed a tool round trip twice (9 s each; the
     session rollout records the tool call and its output before the answer).
+  - **Models depend on the key's group.** HTTP 503 "当前分组 X 下对于模型 Y
+    无可用渠道" means that group X cannot use model Y on this endpoint. On
+    2026-12-25 a `core1` key could use only `gpt-6.3-astra` with Codex: the
+    Gemini models listed for `core1` have no Responses channel, and no `core1`
+    model speaks Messages, so Claude Code cannot use such a key.
   - **Retries can land on another backend.** In one longer run, after Codex's
     stream reconnect ("Reconnecting... 1/5") AgentRouter answered "The
     requested item was created under a different Azure OpenAI resource" and the
     turn failed. Requests that refer to earlier response items only work on
     the backend that created them, and AgentRouter does not keep a session on
     one backend. Re-run the prompt; this cannot be fixed on the client side.
+
+## ChatflowsAI and OmniAI
+
+- **Endpoints:** `https://ai.chatflowsai.com/v1` and `https://sub.omniai.cc/v1`,
+  **Responses only**. Chat Completions is switched off, and Messages is refused
+  for the tested keys. Bearer authentication; the model list works.
+- **Recommended:** CodexApter with protocol `responses`, or ClaudApter with
+  protocol `responses` through the gateway.
+- **Limits (2026-12-25):**
+  - Every generation answered HTTP 503 "Service temporarily unavailable", also
+    for Codex itself in Direct mode, so no tool loop could be checked.
+  - The limit on requests per minute is very low: the second or third request
+    already got HTTP 429. Codex then shows only the 429 and hides the 503.
+
+## OpenMinds
+
+- **Endpoint:** `https://openminds.one/v1`.
+- On 2026-12-25 every request answered HTTP 503 `service_paused`: the operator
+  announced a return at the start of the next month and said balances are kept.
+  Check again then.
 
 ## Live re-check (2026-11-07)
 
