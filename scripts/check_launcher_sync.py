@@ -17,6 +17,7 @@ SHARED_MODULES = (
     "connection_probe.py",
     "gateway_options.py",
     "http_deadline.py",
+    "key_file.py",
     "provider_url.py",
     "retry_log.py",
     "retry_relay.py",
