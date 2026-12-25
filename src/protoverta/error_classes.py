@@ -157,15 +157,60 @@ _OUTPUT_LIMIT = re.compile(r"max_(completion_|output_)?tokens")
 _CONTEXT_CODES = frozenset({"context_length_exceeded", "context_window_exceeded", "max_context_length_exceeded"})
 
 
-def prompt_too_long(status: int | None, body: object) -> bool:
+#: With less room than this for the answer, the conversation has to be shortened.
+SMALLEST_OUTPUT = 2048
+_NUMBER = re.compile(r"\d[\d,]*")
+_SUM = re.compile(r"(\d[\d,]*) \+ (\d[\d,]*) > (\d[\d,]*)")
+_WINDOW = re.compile(r"context(?: (?:length|window|size|limit))?\D{0,40}(\d[\d,]*)")
+LIMIT_FIELDS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+
+
+def _number(digits: str) -> int:
+    return int(digits.replace(",", ""))
+
+
+def asked_output(body: Mapping[str, object]) -> int | None:
+    """The output limit a request in any of the three protocols sets."""
+    return next((value for name in LIMIT_FIELDS if type(value := body.get(name)) is int), None)
+
+
+def output_room(message: str, asked: int | None) -> int | None:
+    """The output tokens that still fit beside the prompt, from a provider's refusal.
+
+    Many servers add the prompt and the requested output limit, and refuse the
+    request when the sum exceeds the context window. They name the window and
+    either the prompt or the sum. None means that the message says no such thing.
+    """
+    text = message.lower()
+    if asked is None:
+        return None
+    if found := _SUM.search(text):
+        prompt, _, window = map(_number, found.groups())
+        return window - prompt
+    if not (found := _WINDOW.search(text)):
+        return None
+    window = _number(found[1])
+    others = [number for number in map(_number, _NUMBER.findall(text)) if number not in (window, asked)]
+    total = max((number for number in others if window < number < window + asked), default=None)
+    if total is not None:
+        return asked - (total - window)
+    prompt = max((number for number in others if window - asked < number < window), default=0)
+    return window - prompt if prompt else None
+
+
+def prompt_too_long(status: int | None, body: object, asked: int | None = None) -> bool:
     """Whether the conversation itself no longer fits the model.
 
     Shortening the history helps only then, so an oversized *output* limit
-    (``max_tokens``) and an unrelated status do not count.
+    (``max_tokens``) and an unrelated status do not count. ``asked`` is the
+    output limit of the request, for providers that count it with the prompt.
     """
     if status not in (None, 400, 413, 422):
         return False
     kind, message = error_detail(body)
+    room = output_room(message, asked)
+    if room is not None and room < SMALLEST_OUTPUT:
+        return True
     text = message.lower()
     return kind in _CONTEXT_CODES or bool(_PROMPT_TOO_LONG.search(text) and not _OUTPUT_LIMIT.search(text))
 

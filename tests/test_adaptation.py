@@ -10,7 +10,7 @@ from urllib.request import Request
 import pytest
 
 from protoverta.adaptation import RequestAdapter
-from protoverta.error_classes import RetryPolicy
+from protoverta.error_classes import RetryPolicy, prompt_too_long
 from protoverta.resources import RequestBudget
 from protoverta.retry import RetryState, open_with_policy
 
@@ -164,7 +164,7 @@ def test_any_combination_of_dislikes_is_learned_exactly(protocol):
             return "Invalid request" if any(text in data for text in disliked) else None
 
         extra = 0
-        for _ in range(len(adapter.steps) + 1):
+        for _ in range(len(adapter.steps) + 2):
             calls, accepted = ask(adapter, BODIES[protocol], provider)
             assert accepted is not None, disliked
             assert "question" in json.dumps(accepted)
@@ -230,6 +230,102 @@ def test_output_limit_named_by_the_provider_is_used_from_then_on():
     calls, accepted = ask(adapter, BODIES["messages"], provider)
     assert (calls, accepted["max_tokens"]) == (1, 8192)
     assert "context_management" in accepted
+
+
+VLLM = (
+    "'max_tokens' or 'max_completion_tokens' is too large: {asked}. This model's maximum context length is 131072 "
+    "tokens and your request has {prompt} input tokens ({asked} > 131072 - {prompt})."
+)
+OPENAI = (
+    "This model's maximum context length is 131072 tokens. However, you requested {total} tokens "
+    "({prompt} in the messages, {asked} in the completion). Please reduce the length of the messages or completion."
+)
+SGLANG = (
+    "Requested token count exceeds the model's maximum context length of 131072 tokens. You requested a total of "
+    "{total} tokens: {prompt} tokens from the input messages and {asked} tokens for the completion."
+)
+ANTHROPIC = (
+    "input length and `max_tokens` exceed context limit: {prompt} + {asked} > 131072, "
+    "decrease input length or `max_tokens` and try again"
+)
+
+
+@pytest.mark.parametrize("wording", [VLLM, OPENAI, SGLANG, ANTHROPIC])
+def test_the_output_limit_follows_the_room_the_conversation_leaves(wording):
+    adapter = RequestAdapter("messages")
+    prompt = 0
+
+    def provider(data):
+        asked = json.loads(data)["max_tokens"]
+        too_much = prompt + asked > 131072
+        return wording.format(prompt=prompt, asked=asked, total=prompt + asked) if too_much else None
+
+    for prompt, calls, limit in [(12_000, 1, 32000), (110_000, 2, 20651), (125_000, 2, 5951), (12_000, 1, 32000)]:
+        made, accepted = ask(adapter, BODIES["messages"], provider)
+        assert (made, accepted["max_tokens"]) == (calls, limit)
+        assert "context_management" in accepted
+    prompt = 131_000
+    assert ask(adapter, BODIES["messages"], provider) == (1, None)
+    error = {"error": {"message": wording.format(prompt=prompt, asked=32000, total=prompt + 32000)}}
+    assert prompt_too_long(400, error, 32000)
+
+
+def pictures(*contents):
+    blocks = [{"type": "image_url", "image_url": {"url": f"data:image/png;base64,{content}"}} for content in contents]
+    return {"model": "m", "temperature": 1, "messages": [{"role": "user", "content": blocks}]}
+
+
+def test_one_bad_picture_does_not_cost_the_others():
+    adapter = RequestAdapter("chat")
+
+    def provider(data):
+        return "Invalid image" if "BROKEN" in data else None
+
+    assert ask(adapter, pictures("BROKEN"), provider)[0] == 3
+    calls, accepted = ask(adapter, pictures("BROKEN", "GOOD"), provider)
+    assert calls == 1
+    assert "GOOD" in json.dumps(accepted)
+    assert accepted["temperature"] == 1
+    calls, accepted = ask(adapter, pictures("BROKEN", "GOOD", "BROKEN2"), provider)
+    assert calls == 2
+    assert "GOOD" in json.dumps(accepted)
+    assert ask(adapter, pictures("BROKEN", "GOOD", "BROKEN2"), provider)[0] == 1
+
+
+def test_a_part_is_not_blamed_for_a_request_that_fails_without_it_too():
+    adapter = RequestAdapter("chat")
+    ask(adapter, BODIES["chat"], lambda data: "Invalid request" if "service_tier" in data else None)
+    assert ask(adapter, BODIES["chat"], lambda data: "Invalid request")[1] is None
+    assert not adapter.models["m"].refused
+
+
+def test_definitions_are_written_out_in_simple_schemas():
+    schema = {
+        "type": "object",
+        "properties": {"unit": {"$ref": "#/$defs/Unit"}, "tree": {"$ref": "#/$defs/Tree"}},
+        "$defs": {
+            "Unit": {"type": "string", "enum": ["C", "F"]},
+            "Tree": {"type": "object", "properties": {"left": {"$ref": "#/$defs/Tree"}}},
+        },
+    }
+    tool = {"type": "function", "function": {"name": "f", "parameters": schema}}
+    attempt = RequestAdapter("chat").start(json.dumps({**BODIES["chat"], "tools": [tool]}).encode())
+    assert attempt.refused(400, {"error": {"message": "Invalid request"}})
+    assert json.loads(attempt.data)["tools"][0]["function"]["parameters"]["properties"] == {
+        "unit": {"type": "string", "enum": ["C", "F"]},
+        "tree": {"type": "object", "properties": {"left": {"type": "object"}}},
+    }
+
+
+def test_definitions_that_multiply_stay_small():
+    layers = {
+        f"L{level}": {"type": "object", "properties": {side: {"$ref": f"#/$defs/L{level + 1}"} for side in "abcd"}}
+        for level in range(30)
+    }
+    tool = {"type": "function", "function": {"name": "f", "parameters": {"$ref": "#/$defs/L0", "$defs": layers}}}
+    attempt = RequestAdapter("chat").start(json.dumps({**BODIES["chat"], "tools": [tool]}).encode())
+    assert attempt.refused(400, {"error": {"message": "Invalid request"}})
+    assert len(attempt.data) < 100_000
 
 
 def test_models_are_learned_separately_and_the_log_names_what_was_left_out():

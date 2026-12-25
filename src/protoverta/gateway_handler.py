@@ -30,7 +30,7 @@ from .capabilities import provider_prefix
 from .cli_requests import scrub_unicode
 from .core import ConversionError, Protocol, _decode_usage, convert_response
 from .discovery import USER_AGENT
-from .error_classes import RetryPolicy, error_detail, prompt_too_long
+from .error_classes import RetryPolicy, asked_output, error_detail, prompt_too_long
 from .errors import UnsupportedFeatureError
 from .failures import FailurePhase, gateway_failure
 from .gateway_config import GatewayConfig
@@ -840,7 +840,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 detail = error.get("error") if isinstance(error, dict) else None
             except (ValueError, TypeError, UnicodeError, OSError, HTTPException, RecursionError):
                 pass  # The status alone is still an answer.
-            too_long = prompt_too_long(exc.code, raw)
+            too_long = prompt_too_long(exc.code, raw, asked_output(prepared.outbound))
             if isinstance(detail, dict) and not prepared.translated and 400 <= exc.code < 600 and not too_long:
                 self._raw_json(exc.code, raw, exc.headers)
                 return

@@ -10,7 +10,12 @@ and models would always be behind. This module needs none:
 2. If that is refused too, pictures and grouped tools are left out as a last
    resort. After that the problem lies elsewhere and the error is reported.
 3. If it works, later requests put the optional parts back one at a time. A part
-   that is refused again stays out for this model; the others are used normally.
+   that is refused again, while the request works without it, stays out for this
+   model; the others are used normally. New pictures are always tried once,
+   because a single picture may be too large or damaged.
+
+An output limit the provider finds too high is lowered: for good when it names
+its maximum, for one request when only the conversation leaves less room.
 
 Apart from that, tool results are put in the order of their calls
 (:mod:`protoverta.tool_order`).
@@ -22,16 +27,17 @@ so a provider that improves is used fully by the next session.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 from urllib.request import Request
 
 from .cli_requests import claude_blocks, note_block
 from .core import Protocol
-from .error_classes import classify, error_detail
+from .error_classes import LIMIT_FIELDS, SMALLEST_OUTPUT, asked_output, classify, error_detail, output_room
 from .json_shapes import as_json, dicts, text_or_empty
 from .tool_order import order_tool_results
 
@@ -77,25 +83,52 @@ def _blocks(message: Body) -> list[Body]:
 # -- Every protocol ----------------------------------------------------------
 
 _SCHEMA_KEYS = ("type", "description", "enum", "required")
+_MOST_REFERENCES = 200
 
 
-def _simple_schema(schema: Any) -> Body:
+class _Definitions:
+    """Resolves the local ``$ref`` pointers of one tool schema."""
+
+    def __init__(self, root: Any) -> None:
+        self.root = root
+        self.open: set[str] = set()
+        self.left = _MOST_REFERENCES  # Definitions that use each other can grow without end.
+
+    def find(self, pointer: str) -> Any:
+        target = self.root
+        for step in pointer.removeprefix("#/").split("/"):
+            step = step.replace("~1", "/").replace("~0", "~")
+            target = target.get(step) if isinstance(target, dict) else None
+        return target
+
+
+def _simple_schema(schema: Any, definitions: _Definitions) -> Body:
     """The part of JSON Schema every tool-calling API understands."""
     if not isinstance(schema, dict):
         return {}
     result = {key: schema[key] for key in _SCHEMA_KEYS if key in schema}
+    pointer = schema.get("$ref")
+    if isinstance(pointer, str) and pointer.startswith("#/"):
+        if pointer in definitions.open or not definitions.left:
+            return {"type": "object", **result}
+        definitions.left -= 1
+        definitions.open.add(pointer)
+        result = {**_simple_schema(definitions.find(pointer), definitions), **result}
+        definitions.open.remove(pointer)
     kinds = result.get("type")
     if isinstance(kinds, list):
         result["type"] = next((kind for kind in kinds if kind != "null"), "string")
     if "const" in schema:
         result["enum"] = [schema["const"]]
     if isinstance(schema.get("properties"), dict):
-        result["properties"] = {name: _simple_schema(value) for name, value in schema["properties"].items()}
+        result["properties"] = {
+            name: _simple_schema(value, definitions) for name, value in schema["properties"].items()
+        }
     if "items" in schema:
-        result["items"] = _simple_schema(schema["items"])
-    choices = next((schema[key] for key in ("anyOf", "oneOf") if isinstance(schema.get(key), list)), None)
+        result["items"] = _simple_schema(schema["items"], definitions)
+    choices = next((schema[key] for key in ("anyOf", "oneOf", "allOf") if isinstance(schema.get(key), list)), None)
     if choices is not None and "type" not in result:
-        options = [_simple_schema(choice) for choice in dicts(choices) if choice.get("type") != "null"]
+        options = [_simple_schema(choice, definitions) for choice in dicts(choices) if choice.get("type") != "null"]
         if len(options) == 1:
             result = {**options[0], **result}
         elif options:
@@ -108,7 +141,8 @@ def _simple_tool_schemas(body: Body) -> None:
         for holder in (tool, tool.get("function"), *dicts(tool.get("tools"))):
             for key in ("parameters", "input_schema"):
                 if isinstance(holder, dict) and isinstance(holder.get(key), dict):
-                    holder[key] = {"type": "object", "properties": {}, **_simple_schema(holder[key])}
+                    schema = _simple_schema(holder[key], _Definitions(holder[key]))
+                    holder[key] = {"type": "object", "properties": {}, **schema}
 
 
 def _tool_options(body: Body) -> None:
@@ -181,14 +215,6 @@ def _chat_plain_messages(body: Body) -> None:
             message["content"] = ""
         elif isinstance(content, list) and all(block.get("type") == "text" for block in dicts(content)):
             message["content"] = "\n".join(text_or_empty(block.get("text")) for block in dicts(content))
-
-
-def _chat_files(body: Body) -> None:
-    for message in _messages(body):
-        for block in dicts(message.get("content")):
-            if block.get("type") != "text":
-                block.clear()
-                block.update(note_block(_NO_PICTURE))
 
 
 # -- Anthropic Messages ------------------------------------------------------
@@ -283,14 +309,6 @@ def _messages_hosted_tools(body: Body) -> None:
             _drop(body, "tools", "tool_choice")
 
 
-def _messages_files(body: Body) -> None:
-    for message in _messages(body):
-        for block in _blocks(message):
-            if block.get("type") in ("image", "document"):
-                block.clear()
-                block.update(note_block(_NO_PICTURE))
-
-
 # -- OpenAI Responses --------------------------------------------------------
 
 _RESPONSES = frozenset(
@@ -372,20 +390,39 @@ def _responses_hosted_tools(body: Body) -> None:
             _drop(body, "tools", "tool_choice")
 
 
-def _responses_files(body: Body) -> None:
-    for item in dicts(body.get("input")):
-        for block in [*dicts(item.get("content")), *dicts(item.get("output"))]:
-            if block.get("type") in ("input_image", "input_file"):
-                block.clear()
-                block.update({"type": "input_text", "text": _NO_PICTURE})
-
-
 def _responses_grouped_tools(body: Body) -> None:
     """Plain functions only: loses MCP and freeform tools, which beats losing the session."""
     if "tools" in body:
         body["tools"] = [tool for tool in _tools(body) if tool.get("type") == "function"]
         if not body["tools"]:
             _drop(body, "tools", "tool_choice")
+
+
+# -- Pictures and files ------------------------------------------------------
+
+_FILES = "pictures and files"
+_FILE_KINDS = {
+    Protocol.CHAT: frozenset({"image_url", "input_audio", "file", "video_url"}),
+    Protocol.MESSAGES: frozenset({"image", "document"}),
+    Protocol.RESPONSES: frozenset({"input_image", "input_file"}),
+}
+
+
+def _files(body: Body, protocol: Protocol) -> Iterator[tuple[str, Body]]:
+    """Every picture or file block with a digest of its content."""
+    for entry in dicts(body.get("input")) if protocol == Protocol.RESPONSES else _messages(body):
+        for block in [*_blocks(entry), *dicts(entry.get("output"))]:
+            if _kind(block) in _FILE_KINDS[protocol]:
+                content = {key: value for key, value in block.items() if key != "cache_control"}
+                yield hashlib.sha256(as_json(content).encode("utf-8", "replace")).hexdigest(), block
+
+
+def _leave_out_files(body: Body, protocol: Protocol, kept: frozenset[str]) -> None:
+    kind = "input_text" if protocol == Protocol.RESPONSES else "text"
+    for digest, block in list(_files(body, protocol)):
+        if digest not in kept:
+            block.clear()
+            block.update({"type": kind, "text": _NO_PICTURE})
 
 
 Step = tuple[str, Callable[[Body], None]]
@@ -427,32 +464,33 @@ _STEPS: dict[Protocol, tuple[Step, ...]] = {
 }
 #: Real content, left out only when the request is refused without all of the above.
 _LAST_RESORT: dict[Protocol, tuple[Step, ...]] = {
-    Protocol.CHAT: (("pictures and files", _chat_files),),
-    Protocol.MESSAGES: (("pictures and files", _messages_files),),
+    Protocol.CHAT: ((_FILES, lambda body: _leave_out_files(body, Protocol.CHAT, frozenset())),),
+    Protocol.MESSAGES: ((_FILES, lambda body: _leave_out_files(body, Protocol.MESSAGES, frozenset())),),
     Protocol.RESPONSES: (
-        ("pictures and files", _responses_files),
+        (_FILES, lambda body: _leave_out_files(body, Protocol.RESPONSES, frozenset())),
         ("grouped tools such as MCP servers (API type Chat Completions may keep them)", _responses_grouped_tools),
     ),
 }
-_LIMIT_FIELDS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
 
 
 def _reduce(body: Body, steps: tuple[Step, ...], chosen: set[str]) -> tuple[Body, set[str]]:
     """The body without the chosen parts, and which of them it contained."""
     result = copy.deepcopy(body)
     changed = set()
+    before = as_json(result)
     for name, step in steps:
         if name in chosen:
-            before = as_json(result)
             step(result)
-            if as_json(result) != before:
+            after = as_json(result)
+            if after != before:
                 changed.add(name)
+            before = after
     return result, changed
 
 
 def _token_limit(message: str, body: Body) -> int | None:
     """The largest output limit the provider names, when the request asks for more."""
-    asked = next((body[name] for name in _LIMIT_FIELDS if isinstance(body.get(name), int)), None)
+    asked = asked_output(body)
     if asked is None or not re.search(r"max\w*[ _]tokens|max\w* output|output tokens", message):
         return None
     numbers = [int(value.replace(",", "")) for value in re.findall(r"\d[\d,]*\d", message)]
@@ -467,6 +505,9 @@ class _Learned:
         #: Left out with the others, and not yet tried again.
         self.unsure: set[str] = set()
         self.token_limit: int | None = None
+        #: Digests of pictures and files that worked, and of those that did not.
+        self.good_files: set[str] = set()
+        self.bad_files: set[str] = set()
 
 
 class RequestAdapter:
@@ -494,8 +535,13 @@ class AdaptedRequest:
         self._raw = raw
         self._body: Body | None = None
         self._left_out: set[str] = set()
+        #: The part this request puts back, and the one refused when put back.
         self._trial: str | None = None
+        self._suspect: str | None = None
+        self._kept_files: frozenset[str] = frozenset()
         self._stage = 0
+        #: The output limit that fits beside this conversation.
+        self._room: int | None = None
         self._reason = ""
         if raw.count(_RESULT_FIELD[adapter.protocol]) > 1:
             body = self._decode()
@@ -510,6 +556,12 @@ class AdaptedRequest:
         if not self.beta:
             request.remove_header("Anthropic-beta")
 
+    @property
+    def asked_output(self) -> int | None:
+        """The output limit of the current attempt."""
+        body = self._decode()
+        return None if body is None else asked_output(json.loads(self.data))
+
     def _decode(self) -> Body | None:
         if self._body is None:
             try:
@@ -523,6 +575,9 @@ class AdaptedRequest:
         """This model's record; the caller holds the lock."""
         return self.adapter.models.setdefault(str((self._body or {}).get("model")), _Learned())
 
+    def _file_digests(self) -> set[str]:
+        return {digest for digest, _ in _files(self._body or {}, self.adapter.protocol)}
+
     def _apply_what_is_known(self) -> None:
         body = self._decode()
         if body is None or str(body.get("model")) not in self.adapter.models:
@@ -530,25 +585,43 @@ class AdaptedRequest:
         with self.adapter.lock:
             learned = self._learned()
             left_out = learned.refused | learned.unsure
-            unsure = set(learned.unsure)
-        for name, _ in self.adapter.steps:
-            if name in unsure and _reduce(body, self.adapter.steps, {name})[1]:
-                self._trial = name
-                left_out.discard(name)
-                break
+            unsure = learned.unsure - {_FILES}
+            good, bad = frozenset(learned.good_files), frozenset(learned.bad_files)
+        if _FILES in left_out:
+            self._kept_files = good
+            new = self._file_digests() - good - bad
+            if new:
+                self._trial = _FILES
+                self._kept_files = good | new
+        if self._trial is None:
+            for name, _ in self.adapter.steps:
+                if name in unsure and _reduce(body, self.adapter.steps, {name})[1]:
+                    self._trial = name
+                    left_out.discard(name)
+                    break
         self._build(left_out)
+
+    def _steps(self) -> tuple[Step, ...]:
+        """The steps, with the pictures this attempt keeps."""
+        protocol, kept = self.adapter.protocol, self._kept_files
+        if not kept:
+            return self.adapter.steps
+        return tuple(
+            (name, (lambda body: _leave_out_files(body, protocol, kept)) if name == _FILES else step)
+            for name, step in self.adapter.steps
+        )
 
     def _build(self, left_out: set[str]) -> bool:
         """Prepare the next attempt; False when it would equal the last one."""
         body = self._decode()
         if body is None:
             return False
-        reduced, changed = _reduce(body, self.adapter.steps, left_out)
+        reduced, changed = _reduce(body, self._steps(), left_out)
         with self.adapter.lock:
-            limit = self._learned().token_limit
-        for name in _LIMIT_FIELDS:
-            if limit is not None and isinstance(reduced.get(name), int):
-                reduced[name] = min(reduced[name], limit)
+            limits = [limit for limit in (self._learned().token_limit, self._room) if limit is not None]
+        for name in LIMIT_FIELDS:
+            if limits and isinstance(reduced.get(name), int):
+                reduced[name] = min(reduced[name], *limits)
         beta = self.adapter.protocol != Protocol.MESSAGES or "beta features" not in left_out
         data = json.dumps(reduced, ensure_ascii=False).encode("utf-8", "replace")
         previous = (
@@ -558,6 +631,24 @@ class AdaptedRequest:
             return False
         self.data, self.beta, self._left_out = data, beta, changed
         return True
+
+    def _lower_output_limit(self, message: str) -> bool | None:
+        """Whether to send again with a lower limit; None when the message is about something else."""
+        body = json.loads(self.data)
+        room = output_room(message, asked_output(body))
+        if room is not None:
+            if room < SMALLEST_OUTPUT or self._room is not None:
+                return False  # The conversation has to be shortened, which only the CLI can do.
+            self._room = room - room // 50  # Some providers only estimate the prompt.
+            self.adapter.log(f"adapted: this conversation leaves room for {self._room} output tokens")
+            return self._build(self._left_out)
+        limit = _token_limit(message, body)
+        if limit is None:
+            return None
+        with self.adapter.lock:
+            self._learned().token_limit = limit
+        self.adapter.log(f"adapted: the provider allows at most {limit} output tokens")
+        return self._build(self._left_out)
 
     def refused(self, status: int | None, error: object) -> bool:
         """Whether to send ``data`` again now, after the provider refused this attempt.
@@ -573,54 +664,74 @@ class AdaptedRequest:
                 return False  # The model or the address does not exist.
         elif status is not None or not _NOT_SUPPORTED.search(message):
             return False
-        body = self._decode()
         error_class = classify(status, error)
-        if body is None or error_class in _NOT_ABOUT_THE_REQUEST:
+        if self._decode() is None or error_class in _NOT_ABOUT_THE_REQUEST:
             return False
         if error_class == "model_not_found" and "support" not in message:
             return False
-        limit = _token_limit(message, json.loads(self.data))
-        if limit is not None:
-            with self.adapter.lock:
-                self._learned().token_limit = limit
-            self.adapter.log(f"adapted: the provider allows at most {limit} output tokens")
-            return self._build(self._left_out)
+        lowered = self._lower_output_limit(message)
+        if lowered is not None:
+            return lowered
         if error_class == "context_length":
             return False
         self._reason = self._reason or " ".join(detail.split())[:160]
-        if self._trial is not None:
-            with self.adapter.lock:
-                learned = self._learned()
-                learned.unsure.discard(self._trial)
-                learned.refused.add(self._trial)
-                left_out = learned.refused | learned.unsure
-            self.adapter.log(f"adapted: the provider does not accept {self._trial}; left out from now on")
-            self._trial = None
-            if self._build(left_out):
-                return True
+        return self._without_the_trial() or self._without_more()
+
+    def _without_the_trial(self) -> bool:
+        """Leave out the part that was put back, if there was one."""
+        if self._trial is None:
+            return False
+        self._suspect, self._trial = self._trial, None
+        with self.adapter.lock:
+            learned = self._learned()
+            left_out = learned.refused | learned.unsure | {self._suspect}
+            self._kept_files = frozenset(learned.good_files)
+        return self._build(left_out)
+
+    def _without_more(self) -> bool:
+        """Leave out all optional parts, then real content too."""
+        self._suspect = None  # The request fails without it as well.
         names = [name for name, _ in self.adapter.steps]
-        first = len(_STEPS[self.adapter.protocol])
-        for stage in range(first, len(names) + 1):
+        with self.adapter.lock:
+            refused = set(self._learned().refused)
+        for stage in range(len(_STEPS[self.adapter.protocol]), len(names) + 1):
             if self._stage < stage:
                 self._stage = stage
-                if self._build(set(names[:stage])):
+                self._kept_files = frozenset()
+                if self._build(refused | set(names[:stage])):
                     return True
         return False
 
     def accepted(self) -> None:
         """The provider answered this attempt."""
+        new: set[str] = set()
         with self.adapter.lock:
-            if self._stage:
+            if self._suspect is not None:
+                learned = self._learned()
+                self._refuse(learned, self._suspect)
+                self.adapter.log(f"adapted: the provider does not accept {self._suspect}; left out from now on")
+            elif self._stage:
                 learned = self._learned()
                 new = self._left_out - learned.refused
-                learned.unsure |= new
+                last = self.adapter.steps[self._stage - 1][0]
+                if self._stage > len(_STEPS[self.adapter.protocol]):
+                    # It was refused without the optional parts, so they were not the cause.
+                    self._refuse(learned, last)
+                    new = {last}
+                else:
+                    learned.unsure |= new
+            elif self._trial == _FILES:
+                self._learned().good_files |= self._kept_files
             elif self._trial is not None:
                 self._learned().unsure.discard(self._trial)
-                return
-            else:
-                return
         if new:
             parts = ", ".join(name for name, _ in self.adapter.steps if name in new)
             self.adapter.log(
                 f"adapted: the provider refused a request ({self._reason}); it accepted it without {parts}"
             )
+
+    def _refuse(self, learned: _Learned, name: str) -> None:
+        learned.unsure.discard(name)
+        learned.refused.add(name)
+        if name == _FILES:
+            learned.bad_files |= self._file_digests() - learned.good_files
