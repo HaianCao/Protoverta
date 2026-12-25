@@ -91,15 +91,31 @@ class _Definitions:
 
     def __init__(self, root: Any) -> None:
         self.root = root
-        self.open: set[str] = set()
+        self.open = {"#"}
         self.left = _MOST_REFERENCES  # Definitions that use each other can grow without end.
 
     def find(self, pointer: str) -> Any:
         target = self.root
         for step in pointer.removeprefix("#/").split("/"):
             step = step.replace("~1", "/").replace("~0", "~")
-            target = target.get(step) if isinstance(target, dict) else None
+            if isinstance(target, list) and step.isdecimal() and int(step) < len(target):
+                target = target[int(step)]
+            else:
+                target = target.get(step) if isinstance(target, dict) else None
         return target
+
+
+def _joined(first: Body, second: Body) -> Body:
+    """One schema that asks for what both ask for."""
+    result = {**first, **second}
+    if "properties" in first and "properties" in second:
+        result["properties"] = {**first["properties"], **second["properties"]}
+    if isinstance(first.get("required"), list) and isinstance(second.get("required"), list):
+        result["required"] = [
+            *first["required"],
+            *(name for name in second["required"] if name not in first["required"]),
+        ]
+    return result
 
 
 def _simple_schema(schema: Any, definitions: _Definitions) -> Body:
@@ -108,7 +124,7 @@ def _simple_schema(schema: Any, definitions: _Definitions) -> Body:
         return {}
     result = {key: schema[key] for key in _SCHEMA_KEYS if key in schema}
     pointer = schema.get("$ref")
-    if isinstance(pointer, str) and pointer.startswith("#/"):
+    if isinstance(pointer, str) and (pointer == "#" or pointer.startswith("#/")):
         if pointer in definitions.open or not definitions.left:
             return {"type": "object", **result}
         definitions.left -= 1
@@ -126,7 +142,9 @@ def _simple_schema(schema: Any, definitions: _Definitions) -> Body:
         }
     if "items" in schema:
         result["items"] = _simple_schema(schema["items"], definitions)
-    choices = next((schema[key] for key in ("anyOf", "oneOf", "allOf") if isinstance(schema.get(key), list)), None)
+    for part in dicts(schema.get("allOf")):
+        result = _joined(_simple_schema(part, definitions), result)
+    choices = next((schema[key] for key in ("anyOf", "oneOf") if isinstance(schema.get(key), list)), None)
     if choices is not None and "type" not in result:
         options = [_simple_schema(choice, definitions) for choice in dicts(choices) if choice.get("type") != "null"]
         if len(options) == 1:

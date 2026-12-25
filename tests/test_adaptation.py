@@ -410,3 +410,28 @@ def test_a_type_that_is_not_text_does_not_break_the_adaptation(protocol, kind):
     request = RequestAdapter(protocol).start(json.dumps(body).encode())
     assert request.refused(400, b'{"error":{"message":"Invalid request"}}')
     assert json.loads(request.data)["model"] == "m"
+
+
+def test_combined_and_recursive_schemas_stay_correct_when_simplified():
+    schema = {
+        "type": "object",
+        "properties": {
+            "both": {
+                "allOf": [
+                    {"type": "object", "properties": {"x": {"type": "string"}}, "required": ["x"]},
+                    {"type": "object", "properties": {"y": {"type": "integer"}}, "required": ["y"]},
+                ]
+            },
+            "again": {"$ref": "#"},
+            "listed": {"$ref": "#/anyOf/0"},
+        },
+        "anyOf": [{"type": "string"}],
+    }
+    tool = {"type": "function", "function": {"name": "f", "parameters": schema}}
+    attempt = RequestAdapter("chat").start(json.dumps({**BODIES["chat"], "tools": [tool]}).encode())
+    assert attempt.refused(400, {"error": {"message": "Invalid request"}})
+    simple = json.loads(attempt.data)["tools"][0]["function"]["parameters"]["properties"]
+    assert simple["both"]["properties"] == {"x": {"type": "string"}, "y": {"type": "integer"}}
+    assert sorted(simple["both"]["required"]) == ["x", "y"]
+    assert simple["again"] == {"type": "object"}
+    assert simple["listed"] == {"type": "string"}
