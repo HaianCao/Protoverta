@@ -11,12 +11,15 @@ import time
 from collections.abc import Callable
 from email.message import Message
 from email.utils import parsedate_to_datetime
+from functools import partial
 from http.client import HTTPException
 from typing import TYPE_CHECKING, Any, Protocol, Self, TypeVar
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 from .error_classes import ErrorClass, RetryPolicy, classify, describe
+from .resources import ClientDisconnected, DeadlineExceeded, NoAnswer
+from .sse import SSEParser
 
 if TYPE_CHECKING:
     from .adaptation import AdaptedRequest
@@ -239,25 +242,103 @@ def _stream_verdict(protocol: str, event: Any) -> str:
     return "pending" if kind in _PENDING_EVENTS.get(protocol, frozenset()) else "ok"
 
 
-def _prefetch(response: Any, protocol: str, budget: Any, limit: int) -> tuple[bytes, str, str | None]:
-    """Read a stream until it produces output, fails or ends; keep every byte read."""
-    from .sse import SSEParser
+def read_until_output(read: Callable[[], bytes], protocol: str, limit: int) -> tuple[bytes, str, str | None]:
+    """Read a stream until it produces output, fails or ends.
 
-    parser = SSEParser()
+    Returns every byte read, the verdict (``ok``, ``failed`` or ``ended``) and the
+    data of the event that failed.
+    """
+    parser = SSEParser(errors="replace")
     prefix = bytearray()
     while len(prefix) <= limit:
-        chunk = budget.read(response, 4096, streaming=True)
-        budget.heard()
+        chunk = read()
         if not chunk:
             return bytes(prefix), "ended", None
-        prefix.extend(chunk)
-        for event in parser.feed(chunk):
+        prefix += chunk
+        try:
+            events = parser.feed(chunk)
+        except ValueError:
+            break  # Not ours to judge; the stream validator reports it.
+        for event in events:
             verdict = _stream_verdict(protocol, event)
             if verdict == "failed":
                 return bytes(prefix), "failed", event.data
             if verdict in ("ok", "ended"):
                 return bytes(prefix), verdict, None
     return bytes(prefix), "ok", None  # Large metadata-only start: the pipeline decides.
+
+
+class RetryRun:
+    """The attempts at one request: whether to make another, and what the log says.
+
+    ``wait`` sleeps until the next attempt and may raise when the client is gone.
+    ``time_left`` is the time the whole request still has.
+    """
+
+    def __init__(
+        self,
+        policy: RetryPolicy,
+        state: RetryState,
+        log: Callable[[str], None] | None,
+        wait: Callable[[float], None],
+        *,
+        time_left: Callable[[], float] = lambda: math.inf,
+    ) -> None:
+        self.policy = policy
+        self.state = state
+        self.log = log
+        self.wait = wait
+        self.time_left = time_left
+        self.retries = 0
+        self.waited = 0.0
+
+    def note(self, message: str) -> None:
+        if self.log is not None:
+            # Diagnostics must never fail a request.
+            with contextlib.suppress(Exception):
+                self.log(message)
+
+    def again(
+        self,
+        error_class: ErrorClass,
+        reason: str,
+        *,
+        status: int | None = None,
+        headers: Any = None,
+        at_once: bool = False,
+    ) -> bool:
+        """Wait and return True when the request should be sent again.
+
+        ``at_once`` skips the wait after a provider that was silent: the client
+        has waited long enough already.
+        """
+        policy = self.policy
+        if self.retries >= policy.max_retries or not policy.retryable(error_class, status, headers):
+            return False
+        if not self.state.may_retry(policy.give_up_window_seconds):
+            return False
+        delay = 0.0 if at_once else policy.delay(retry_after(headers))
+        if self.waited + delay > policy.max_total_seconds or delay >= self.time_left() - 1:
+            return False
+        self.retries += 1
+        self.note(f"{reason}; retry {self.retries}/{policy.max_retries} in {delay:.0f}s")
+        self.wait(delay)
+        self.waited += delay
+        return True
+
+    def give_up(self, reason: str) -> None:
+        if not self.state.may_retry(self.policy.give_up_window_seconds):
+            self.note(f"{reason}; passed through (retries ran out moments ago)")
+        elif self.retries:
+            self.note(f"gave up after {self.retries} retries: {reason}")
+            self.state.give_up()
+        else:
+            self.note(f"not retried: {reason}")
+
+    def succeeded(self) -> None:
+        self.state.succeeded()
+        if self.retries:
+            self.note(f"succeeded after {self.retries} retries")
 
 
 def _final_error(exc: HTTPError, body: bytes, *, retried_here: bool = True) -> HTTPError:
@@ -270,8 +351,10 @@ def _final_error(exc: HTTPError, body: bytes, *, retried_here: bool = True) -> H
     return HTTPError(exc.url, exc.code, exc.msg, headers, io.BytesIO(body))
 
 
-def _is(exc: BaseException, name: str) -> bool:
-    return any(kind.__name__ == name for kind in type(exc).__mro__)
+def _is_local(exc: BaseException) -> bool:
+    """Whether a time limit or the client ended the attempt, and not the provider."""
+    cause = getattr(exc, "reason", exc)
+    return isinstance(cause, DeadlineExceeded | NoAnswer | ClientDisconnected)
 
 
 def open_with_policy(
@@ -298,68 +381,54 @@ def open_with_policy(
     deadlines and client disconnects are never retried. With ``adapted``,
     a request the provider refuses as invalid is resent without its optional parts.
     """
-    attempt = 0
-    waited = 0.0
     asked_again = False
 
-    def note(message: str) -> None:
-        if log is not None:
-            # Diagnostics must never fail a request.
-            with contextlib.suppress(Exception):
-                log(message)
-
-    def retry(error_class: ErrorClass, status: int | None, headers: Any, reason: str, *, at_once: bool = False) -> bool:
-        nonlocal attempt, waited
-        if attempt >= policy.max_retries or not policy.retryable(error_class, status, headers):
-            return False
-        if not state.may_retry(policy.give_up_window_seconds):
-            return False
-        delay = 0.0 if at_once else policy.delay(retry_after(headers) if headers is not None else None)
-        total_left = budget.total_timeout - (budget.clock() - budget.started)
-        if waited + delay > policy.max_total_seconds or delay >= total_left - 1:
-            return False
-        attempt += 1
-        note(f"{reason}; retry {attempt}/{policy.max_retries} in {delay:.0f}s")
-        budget.wait(delay)
+    def wait(seconds: float) -> None:
+        budget.wait(seconds)
         budget.progress()  # A deliberate wait is not a stalled provider.
-        waited += delay
-        return True
 
-    def give_up(reason: str) -> None:
-        if not state.may_retry(policy.give_up_window_seconds):
-            note(f"{reason}; passed through (retries ran out moments ago)")
-            return
-        note(f"gave up after {attempt} retries: {reason}" if attempt else f"not retried: {reason}")
-        if attempt:
-            state.give_up()
-
-    def release(lease: str | None) -> None:
-        if admission:
-            admission.release(lease)
+    run = RetryRun(
+        policy,
+        state,
+        log,
+        wait,
+        time_left=lambda: budget.total_timeout - (budget.clock() - budget.started),
+    )
 
     def ask_again(exc: BaseException) -> bool:
         """Whether to resend after the provider went silent."""
         nonlocal asked_again
         cause = getattr(exc, "reason", exc)
-        if not _is(cause, "NoAnswer") and getattr(cause, "kind", None) != "progress_timeout":
+        if not isinstance(cause, NoAnswer) and getattr(cause, "kind", None) != "progress_timeout":
             return False
-        silent = budget.clock() - budget.last_progress
-        reason = f"network (the provider sent no answer for {silent:.0f}s)"
-        if not streaming or asked_again:
-            give_up(reason)
-            return False
-        asked_again = True
-        budget.begin_attempt(None)
-        if retry("network", None, None, reason, at_once=True):  # It has waited long enough already.
-            return True
-        give_up(reason)
+        reason = f"network (the provider sent no answer for {budget.clock() - budget.last_progress:.0f}s)"
+        if streaming and not asked_again:
+            asked_again = True
+            budget.begin_attempt(None)
+            if run.again("network", reason, at_once=True):
+                return True
+        run.give_up(reason)
         return False
+
+    def release(lease: str | None) -> None:
+        if admission:
+            admission.release(lease)
 
     def adapt(status: int | None, body: object) -> bool:
         if adapted is None or not adapted.refused(status, body):
             return False
         adapted.apply_to(request)
         return True
+
+    def accept() -> None:
+        if adapted is not None:
+            adapted.accepted()
+        run.succeeded()
+
+    def read_chunk(response: Any) -> bytes:
+        chunk: bytes = budget.read(response, 4096, streaming=True)
+        budget.heard()
+        return chunk
 
     while True:
         lease = admission.acquire() if admission else None
@@ -378,36 +447,32 @@ def open_with_policy(
                 continue
             error_class = classify(exc.code, body)
             reason = describe(error_class, exc.code, body)
-            if retry(error_class, exc.code, exc.headers, reason):
+            if run.again(error_class, reason, status=exc.code, headers=exc.headers):
                 exc.close()
                 continue
-            give_up(reason)
+            run.give_up(reason)
             raise _final_error(exc, body, retried_here=policy.enabled) from None
         except (URLError, OSError, HTTPException) as exc:
             release(lease)
             if ask_again(exc):
                 continue
-            cause = getattr(exc, "reason", exc)
-            local = any(_is(cause, name) for name in ("DeadlineExceeded", "NoAnswer", "ClientDisconnected"))
-            if local or not retry("network", None, None, f"network ({type(exc).__name__})"):
-                if not local:
-                    give_up(f"network ({type(exc).__name__})")
+            if _is_local(exc):
                 raise
-            continue
+            reason = f"network ({type(exc).__name__})"
+            if run.again("network", reason):
+                continue
+            run.give_up(reason)
+            raise
         except BaseException:
             release(lease)
             raise
         if not streaming:
-            if adapted is not None:
-                adapted.accepted()
-            state.succeeded()
-            if attempt:
-                note(f"succeeded after {attempt} retries")
+            accept()
             return response, lease
         try:
-            prefix, verdict, data = _prefetch(response, protocol, budget, max_prefetch_bytes)
+            prefix, verdict, data = read_until_output(partial(read_chunk, response), protocol, max_prefetch_bytes)
         except (OSError, HTTPException) as exc:
-            if any(_is(exc, name) for name in ("DeadlineExceeded", "NoAnswer", "ClientDisconnected")):
+            if _is_local(exc):
                 response.close()
                 release(lease)
                 if ask_again(exc):
@@ -415,11 +480,7 @@ def open_with_policy(
                 raise
             prefix, verdict, data = b"", "ended", None
         if verdict == "ok":
-            if adapted is not None:
-                adapted.accepted()
-            state.succeeded()
-            if attempt:
-                note(f"succeeded after {attempt} retries")
+            accept()
             return PrefixedResponse(response, prefix), lease
         if data and adapt(None, data):
             response.close()
@@ -427,9 +488,9 @@ def open_with_policy(
             continue
         error_class = classify(None, data, stream_before_output=True) if data else "stream_interrupted"
         reason = describe(error_class, None, data) if data else "stream_interrupted (stream ended before output)"
-        if retry(error_class, None, None, reason):
+        if run.again(error_class, reason):
             response.close()
             release(lease)
             continue
-        give_up(reason)
+        run.give_up(reason)
         return PrefixedResponse(response, prefix), lease

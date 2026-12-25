@@ -62,23 +62,27 @@ class SSEParser:
             self._id = value
         return []
 
+    def _extend_line(self, text: str) -> None:
+        self._line += text
+        self._event_chars += len(text)
+        if self._event_chars > self._max_event_chars:
+            raise ValueError("SSE event exceeds size limit")
+
     def feed(self, chunk: bytes) -> list[SSEEvent]:
+        text = self._decoder.decode(chunk)
+        if self._pending_cr and text:
+            self._pending_cr = False
+            text = text.removeprefix("\n")
+        if "\r" in text:
+            # The other half of a CRLF at the end may be in the next chunk.
+            self._pending_cr = text.endswith("\r")
+            text = text.replace("\r\n", "\n").replace("\r", "\n")
+        *lines, rest = text.split("\n")
         events: list[SSEEvent] = []
-        for char in self._decoder.decode(chunk):
-            if self._pending_cr:
-                self._pending_cr = False
-                if char == "\n":
-                    continue
-            if char == "\r":
-                events.extend(self._process_line())
-                self._pending_cr = True
-            elif char == "\n":
-                events.extend(self._process_line())
-            else:
-                self._line += char
-                self._event_chars += 1
-                if self._event_chars > self._max_event_chars:
-                    raise ValueError("SSE event exceeds size limit")
+        for line in lines:
+            self._extend_line(line)
+            events += self._process_line()
+        self._extend_line(rest)
         return events
 
     def finish(self, *, strict: bool = False) -> list[SSEEvent]:
