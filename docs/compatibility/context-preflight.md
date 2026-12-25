@@ -39,17 +39,7 @@ its own timeouts/resource limits. The gateway does not sandbox or forcibly cance
 callbacks. Callback error details are suppressed. `exact=True` is an operator
 assertion, not independent certification by Protoverta.
 
-Both launcher previews expose `context_preflight` in advanced gateway runtime
+Both launchers accept `context_preflight` in advanced gateway runtime
 settings; only `off`, `estimate`, `reject_estimate` are serializable there.
 
-## Local soak
-
-`python scripts/soak_local.py --seconds 60 --concurrency 4` runs two independent
-loopback gateways, synthetic credentials/models, JSON and SSE traffic, deliberate
-stream truncation and client cancellation with a temporary shared-admission DB.
-It checks response closure, terminal-event honesty, reply/session isolation and
-client-lifetime-thread drain. `--installed` uses the installed package for wheel
-validation. Bounds are 600 seconds, 15,000 requests, 16 workers, with a minimum
-10 ms interval. Reports contain counters and exception class names, no payloads.
-This is a bounded local resource/churn test, not an RSS measurement, production
-load certification, vendor soak or proof of hour-long memory stability.
+For the local load test, see [testing](../development/testing.md#load-and-installation).

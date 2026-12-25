@@ -5,7 +5,7 @@ writes one JSON line to stderr for each dispatched POST when its handler finishe
 It does not create files or retain a global request history. The normal READY
 message remains on stdout. Without that flag the gateway does not log request
 records. Embedded callers can pass `observer=` to `make_handler`, `serve` or
-`gateway_session`. Launcher previews now expose an opt-in per-session journal
+`gateway_session`. The launchers have an opt-in per-session journal
 directory and last-session summary; see [setup diagnostics](advanced-adapters.md).
 
 ## Correlation and schema

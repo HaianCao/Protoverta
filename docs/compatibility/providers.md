@@ -6,7 +6,7 @@ means a real model call, a real client tool execution and a second model call
 that must use the tool result. Provider behaviour changes without notice;
 re-check with the live probes below before relying on a row.
 
-This page is written for the user documentation site. Each provider section
+Each provider section
 has the same headings: endpoints, tested models, recommended settings, limits.
 
 ## Summary matrix
@@ -18,9 +18,8 @@ has the same headings: endpoints, tested models, recommended settings, limits.
 | NVIDIA NIM | `z-ai/glm-5.3-flash` | Chat | Tool loop passed | Gateway tool loop passed |
 | NVIDIA NIM | `deepseek-ai/deepseek-v4.1-flash` | Chat | Tool loop passed | Works with effort `low`/`high`; `medium` rejected by provider |
 | NVIDIA NIM | `minimaxai/minimax-m3.1-flash` | Chat | Gateway tool loop passed | Tool loop passed |
-| TokenHarbor | `deepseek-v4.1-flash:free` | Chat, Responses, Messages | Tool loop passed on all three (Responses needs 0.3.0a11) | Tool loop passed on all three |
+| TokenHarbor | `deepseek-v4.1-flash:free` | Chat, Responses, Messages | Tool loop passed on all three | Tool loop passed on all three |
 | AgentRouter | `gpt-5.6-sol` | Responses (direct only) | Not usable through the gateway | Direct mode: tool loop passes (2026-11-07) |
-
 | AgentRouter | `gpt-6.3-astra` | Responses (direct only) | Not usable | Direct mode: 11-turn conversation passed (2026-12-25) |
 | NVIDIA NIM | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Chat | 10 of 11 turns; one wrong answer by the model (2026-12-25) | 11-turn conversation passed (2026-12-25) |
 | NVIDIA NIM | `nvidia/nemotron-3.5-lightning-30b-a3b`, `qwen/qwen4-35b-a3b`, `poolside/laguna-xs-2.1`, `thinkingmachines/inkling-2-small` | Chat | Tool loop passed (2026-12-25) | Tool loop passed (2026-12-25) |
@@ -157,10 +156,8 @@ output the client cannot represent is omitted, never fabricated.
   - Chat streams `reasoning_content`; honours `reasoning_effort: none`. Standard
     OpenAI stream shape with final usage and `[DONE]`.
   - Responses streams omit the `logprobs` field on text parts and on the final
-    text events. When logprobs were not requested, Protoverta 0.3.0a11
-    and later read the absent field as empty, so no data is lost;
-    0.3.0a10 and earlier reject the stream with "unsupported Responses content
-    part metadata" (HTTP 502), which breaks Claude Code on the Responses route.
+    text events. When logprobs were not requested, the absent field
+    is read as empty, so no data is lost.
     Requesting logprobs from the Responses endpoint still fails, because none
     are returned there.
   - Free models answer HTTP 403 "Please confirm free-model data sharing in your
@@ -216,7 +213,7 @@ output the client cannot represent is omitted, never fabricated.
 
 ## Live re-check (2026-11-07)
 
-Protoverta 0.3.0a10 plus the fixes released in 0.3.0a11, Claude Code **2.1.319**
+Claude Code **2.1.319**
 (ClaudApter) and Codex CLI **0.167.0** (CodexApter). Two-tool loops, automatic
 reasoning policy.
 
@@ -236,7 +233,7 @@ reasoning policy.
 | Codex | Responses, direct | AgentRouter | `gpt-5.6-sol` | pass, 2 of 2 (9 s each) |
 | Claude Code | Messages→Chat | TokenHarbor | `deepseek-v4.1-flash:free` | pass (22 s) |
 | Claude Code | Messages (native) | TokenHarbor | `deepseek-v4.1-flash:free` | pass (19 s) |
-| Claude Code | Messages→Responses | TokenHarbor | `deepseek-v4.1-flash:free` | failed (502) before the absent-logprobs fix; pass 2 of 2 after it |
+| Claude Code | Messages→Responses | TokenHarbor | `deepseek-v4.1-flash:free` | pass, 2 of 2 |
 | Codex | Responses→Chat | TokenHarbor | `deepseek-v4.1-flash:free` | pass (20 s) |
 | Codex | Responses (native) | TokenHarbor | `deepseek-v4.1-flash:free` | pass (19 s) |
 | Codex | Responses→Messages | TokenHarbor | `deepseek-v4.1-flash:free` | pass (20 s) |

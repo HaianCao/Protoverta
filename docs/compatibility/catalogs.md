@@ -8,8 +8,7 @@ may provide an immutable, upstream-bound `ModelSnapshot`; authenticated
 normalized format preserves exact IDs/names with unknown capability status.
 Explicit vendor projections reject missing required facts rather than inventing
 them. Messages listing honors the selected API version; strict OpenAI listing
-requires reported creation time/owner. See the
-[session catalog contract and native picker acceptance](https://github.com/HaianCao/Protoverta/blob/812134e/docs/development/p07-catalogs-and-picker-2026-11-04.md).
+requires reported creation time/owner.
 
 Current launcher snapshots contain selected/auxiliary IDs only. Fresh,
 identity-checked cache data may enrich names, without adding every discovered
@@ -67,7 +66,7 @@ inference `ProviderProfiles` remain separately evidence-scoped; discovery does
 not authorize inference rewrites. Extended listing fields and numbered pagination
 are documented in [declarative provider integration](advanced-adapters.md).
 
-Both launcher previews use this implementation for **gateway-mode** discovery.
+Both launchers use this implementation for **gateway-mode** discovery.
 `gateway_runtime = { catalog_policy_file = "catalog.json" }` resolves relative to
 the launcher config file. Native direct-only mode keeps its dependency-free
 discovery. Catalog caches bind to prefix, protocol, auth mode, credential
@@ -81,7 +80,7 @@ manual selection or change the last successful cache.
 
 The core discovery API does not infer a protocol from a URL or add an Anthropic
 header globally: the caller supplies the request headers. Each pagination request
-preserves that header snapshot. Both launcher previews explicitly send
+preserves that header snapshot. Both launchers send
 `anthropic-version: 2023-06-01` when the selected provider protocol is Messages,
 independently of bearer versus API-key authentication. Chat and Responses
 discovery do not receive that header. CodexApter also scopes its Messages cache

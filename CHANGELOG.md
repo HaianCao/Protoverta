@@ -87,6 +87,11 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 
 ### Changed
 - Responses output keeps text that follows a tool call, in order.
+- The gateway is split into `gateway_config`, `gateway_request` and
+  `gateway_handler`; `protoverta.server` still exports its public names. The
+  launchers use `protoverta.retry.RetryRun` instead of a retry loop of their own.
+- The documentation is shorter and grouped by topic, with new pages about client
+  profiles and testing. Dated development notes were removed.
 - PDF tool results map between Messages and Responses, up to 32 MiB.
 - The client profiles send effort `xhigh` and `max` as `high`, and `minimal` as `low`.
   They ignore settings without a counterpart instead of refusing the request.

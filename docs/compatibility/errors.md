@@ -79,7 +79,7 @@ deadline**. Incomplete client body reads time out with 408. Limits must be finit
 and positive; no timeout, sandbox, privilege or real user installation is altered
 by the test harnesses.
 
-Separate upstream budgets are now available: `--total-timeout` (3600 seconds)
+Two more budgets apply to the upstream: `--total-timeout` (3600 seconds)
 and `--progress-timeout` (300 seconds). The former never resets; the latter
 resets for content/tool-argument progress, not pings, usage or repeated function
 metadata. Deadlines cover header/body reads in the default HTTP(S) transport,

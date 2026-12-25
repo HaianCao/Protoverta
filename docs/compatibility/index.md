@@ -4,33 +4,51 @@ The exact contract of each feature: what converts, what is rejected and why.
 
 ```{toctree}
 :maxdepth: 1
+:caption: Providers and clients
 
-advanced-adapters
-capabilities
-catalogs
+providers
+openrouter
+client-profiles
+resume
 certification
-client-gates
-context-preflight
-counting-caching-media
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: Content and tools
+
+images
+reasoning
 custom-tools
+tool-names
+output-formats
+text-logprobs
+response-metadata
+service-tier
+counting-caching-media
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: Requests, errors and limits
+
 errors
+request-boundaries
+runtime
+context-preflight
+routing-and-token-quotas
+observability
+```
+
+```{toctree}
+:maxdepth: 1
+:caption: Provider descriptions
+
+capabilities
+route-evidence
+catalogs
+advanced-adapters
 generation-controls
 generation-profiles
-images
-observability
-openrouter
-output-formats
-providers
-reasoning
-request-boundaries
-response-metadata
-resume
-route-evidence
-routing-and-token-quotas
-runtime
 sampling-profiles
-service-tier
-text-logprobs
-tool-names
-unorouter
 ```

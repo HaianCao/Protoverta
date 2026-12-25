@@ -23,7 +23,7 @@ An operator can add `sampling_defaults` to an existing Chat `ProviderProfile`:
 ```
 
 This is a synthetic configuration example, not evidence for a real provider.
-Use the existing `provider_profiles_file` setting in either preview launcher,
+Use the existing `provider_profiles_file` setting in either launcher,
 or `ProviderProfiles.load(path)` in an embedding. No new setup-page choice is
 required. The record must certify its existing token-budget contract as well.
 

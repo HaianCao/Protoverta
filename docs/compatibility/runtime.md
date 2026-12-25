@@ -1,8 +1,6 @@
 # Provider profiles, shared budgets and retry boundaries
 
-These options target the prepared, unpublished alpha-7 preview. They are not
-present in the public alpha-6 wheel. Test matching source/wheels together; do not overwrite
-an existing release asset with a same-version local validation build.
+All options here are off, or have safe defaults, until you set them.
 
 ## Provider wire profiles
 
@@ -76,6 +74,9 @@ the gateway never deletes another process's database or resets its quota.
 
 ## Bounded retries
 
+This is the older, simpler setting. [`--retry-policy`](errors.md#error-class-retry-policy),
+which the launchers use, replaces it when both are set.
+
 --retry-attempts defaults to 1 (OFF), maximum 4. --retry-max-wait defaults to
 5 seconds. Only explicit upstream HTTP 429/502/503/504 rejection from opening
 the request is eligible. Retry-After is honored; a wait exceeding the configured
@@ -145,8 +146,6 @@ one-second socket timeout and monitor shutdown waits at most 1.25 seconds.
 Arbitrary injected callbacks must honor their timeout and cancellation contract;
 Python does not forcibly interrupt trusted embedding code.
 
-The client parser checks and remaining scope limits are recorded in
-[the P03 validation report](https://github.com/HaianCao/Protoverta/blob/812134e/docs/development/p03-stream-heartbeat-2026-11-03.md).
 SSE comments are transport-only under the
 [SSE specification](https://html.spec.whatwg.org/multipage/server-sent-events.html).
 Claude's gateway protocol also describes the purpose of streaming pings and
@@ -154,7 +153,7 @@ Claude's gateway protocol also describes the purpose of streaming pings and
 
 ## Consumer configuration
 
-Both integration launchers accept an optional gateway_runtime TOML inline table:
+Both launchers accept an optional gateway_runtime TOML inline table:
 
 ```toml
 gateway_runtime = { shared_admission_db = "C:/path/shared-budget.sqlite", shared_requests = 40, shared_concurrency = 5, retry_attempts = 2, provider_profiles_file = "profiles.json" }
@@ -162,6 +161,6 @@ gateway_runtime = { shared_admission_db = "C:/path/shared-budget.sqlite", shared
 
 Paths are relative to the provider config file, not the terminal directory.
 Use an absolute shared database path to coordinate CodexApter and ClaudApter.
-Their setup editors expose these optional settings. Loading/saving config does
-not create a database, make probes or update observations. Direct mode rejects
+Loading/saving config does not create a database, make probes or update
+observations. Direct mode rejects
 runtime policies and remains independent of the optional core dependency.

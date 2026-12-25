@@ -65,15 +65,10 @@ targeting Chat or provider-owned Files API IDs. Messages/Responses image tool
 results require their separate feature observation. Ordinary user image inputs
 have a separate [portable contract](images.md).
 
-Both consumer development branches expose the registry path and strict option
-in their provider editors. Paths are resolved relative to the configuration
-file, not the working directory. Basic launch checks run before setup hands off
-the terminal; each actual outbound request is checked again for tools, formats
-and other recognized features. The editors reference a registry file; they do
-not create observations or claim support from the model catalog. These changes
-were published with the pinned `0.3.0a5` preview release. The `0.3.0a6` preview
-adds user images and opt-in unsigned public reasoning; earlier wheels do not
-contain those conversions.
+In the launchers, set `capabilities_file` and `require_verified_capabilities` in
+`config.toml`; paths are relative to that file. Every outgoing request is checked.
+The registry is only read: no observations are created and nothing is concluded
+from a model list.
 
 ## Recorded limits (schema version 2)
 

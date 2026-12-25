@@ -52,7 +52,7 @@ edit at the same path invalidates the cache. Catalog data never certifies suppor
 
 ## Route-aware doctor
 
-Both preview launchers expose the same checks:
+Both launchers expose the same checks:
 
 ```text
 codex-ca doctor -p PROVIDER -m MODEL --allow-live --check text --check streaming --report NEW_REPORT.json
@@ -107,8 +107,8 @@ option. Those require separate evidence. It is not a remote attestation/signatur
 
 ## Session diagnostics in launcher setup
 
-Set `gateway_runtime = { diagnostics_dir = "diagnostics" }` in a preview launcher
-or use its advanced setup form. Relative directories resolve beside the config.
+Set `gateway_runtime = { diagnostics_dir = "diagnostics" }` in a launcher's
+`config.toml`. Relative directories resolve beside the config.
 Journals are separated by validated provider ID and random session filename.
 Reopen setup and click **Last session diagnostics** to inspect the latest report.
 Run continues to close the setup server and give the terminal to the CLI.

@@ -68,8 +68,8 @@ at most 20 alternatives per token, not proof of compliance with an unknown
 request. `finish()` remains mandatory at upstream EOF.
 
 The official baseline omits these controls. Supporting requested probabilities
-does not fill omitted fields or establish full-schema compliance. See
-[validation](https://github.com/HaianCao/Protoverta/blob/812134e/docs/development/text-logprobs-2026-11-04.md).
+does not fill omitted fields or establish full-schema compliance.
+
 
 Primary sources checked 2026-11-04:
 [Chat API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create),
