@@ -56,14 +56,14 @@ def run(
         stack.enter_context(patch.dict(os.environ, safe, clear=True))
         config = config_module.Config(path=root / "config.toml")
 
-        setup_server = web.ThreadingHTTPServer
+        setup_server = web.SetupHTTPServer
 
         def server(address, handler):
             result = setup_server(address, handler)
             servers.append(result)
             return result
 
-        stack.enter_context(patch.object(web, "ThreadingHTTPServer", side_effect=server))
+        stack.enter_context(patch.object(web, "SetupHTTPServer", side_effect=server))
         stack.enter_context(patch.object(web.webbrowser, "open", side_effect=urls.put))
 
         def fetch(config, provider, **options):
