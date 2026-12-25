@@ -7,6 +7,13 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 
 ## [Unreleased]
 
+### Added
+- `GatewayConfig.adapt_requests` (off by default): when a provider refuses a
+  request as invalid, it is sent again with only its essential parts, and the
+  gateway learns per model which optional parts the provider refuses. It needs no
+  list of providers. `protoverta.adaptation.RequestAdapter` offers the same to
+  other HTTP clients.
+
 ### Fixed
 - A request refused by NVIDIA's content safety screening is reported at once. It
   was sent again up to ten times, so the client seemed to hang for minutes.

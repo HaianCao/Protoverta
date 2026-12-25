@@ -21,6 +21,7 @@ from urllib.parse import SplitResult, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from . import __version__
+from .adaptation import RequestAdapter
 from .admission import (
     AdmissionDenied,
     AdmissionPolicyError,
@@ -163,6 +164,8 @@ class GatewayConfig:
     # Error-class retry (supersedes retry_attempts/retry_max_wait when set).
     retry_policy: RetryPolicy | None = None
     retry_log: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
+    # Resend a refused request without its optional parts (see ``adaptation``).
+    adapt_requests: bool = False
 
     def __post_init__(self) -> None:
         # Each group validates one area; they run in this fixed order, so the
@@ -187,6 +190,8 @@ class GatewayConfig:
             raise ValueError("retry_policy must be a RetryPolicy")
         if self.retry_log is not None and not callable(self.retry_log):
             raise ValueError("retry_log must be callable")
+        if type(self.adapt_requests) is not bool:
+            raise ValueError("adapt_requests must be a boolean")
 
     def _check_model_snapshot(self) -> None:
         """The session model snapshot and Codex resume guard."""
@@ -491,6 +496,7 @@ def make_handler(
     route_session_id = secrets.token_hex(16)
     retry_policy = config.retry_policy if config.retry_policy is not None and config.retry_policy.enabled else None
     retry_state = RetryState()
+    adapter = RequestAdapter(config.upstream_protocol, config.retry_log) if config.adapt_requests else None
     shared_admission = (
         SharedAdmission(
             config.shared_admission_db,
@@ -1534,18 +1540,22 @@ def make_handler(
                 watch = DisconnectWatch(self.connection, budget.cancel)
                 watch.__enter__()
                 attach_budget(request, budget)
-                if retry_policy is not None:
+                adapted = adapter.start(data) if adapter is not None and not compact else None
+                if adapted is not None:
+                    adapted.apply_to(request)
+                if retry_policy is not None or adapted is not None:
                     response, lease = open_with_policy(
                         open_accounted,
                         request,
                         budget,
-                        retry_policy,
+                        retry_policy or RetryPolicy(enabled=False),
                         config.upstream_protocol.value,
                         streaming=streaming,
                         state=retry_state,
                         admission=shared_admission,
                         log=config.retry_log,
                         max_prefetch_bytes=config.max_body_bytes,
+                        adapted=adapted,
                     )
                 else:
                     response, lease = open_with_retry(

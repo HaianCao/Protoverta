@@ -12,11 +12,14 @@ from collections.abc import Callable
 from email.message import Message
 from email.utils import parsedate_to_datetime
 from http.client import HTTPException
-from typing import Any, Protocol, Self, TypeVar
+from typing import TYPE_CHECKING, Any, Protocol, Self, TypeVar
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 from .error_classes import ErrorClass, RetryPolicy, classify, describe
+
+if TYPE_CHECKING:
+    from .adaptation import AdaptedRequest
 
 
 class RetryHeaders(Protocol):
@@ -241,11 +244,12 @@ def _prefetch(response: Any, protocol: str, budget: Any, limit: int) -> tuple[by
     return bytes(prefix), "ok", None  # Large metadata-only start: the pipeline decides.
 
 
-def _final_error(exc: HTTPError, body: bytes) -> HTTPError:
-    """The last provider error, readable again and marked not retryable."""
+def _final_error(exc: HTTPError, body: bytes, *, retried_here: bool = True) -> HTTPError:
+    """The last provider error, readable again; not retryable if retries already ran here."""
     headers: Message = copy.copy(exc.headers) if exc.headers is not None else Message()
-    del headers["x-should-retry"]
-    headers["x-should-retry"] = "false"
+    if retried_here:
+        del headers["x-should-retry"]
+        headers["x-should-retry"] = "false"
     exc.close()
     return HTTPError(exc.url, exc.code, exc.msg, headers, io.BytesIO(body))
 
@@ -266,13 +270,15 @@ def open_with_policy(
     admission: Admission | None = None,
     log: Callable[[str], None] | None = None,
     max_prefetch_bytes: int = 8 * 1024 * 1024,
+    adapted: AdaptedRequest | None = None,
 ) -> tuple[Any, str | None]:
     """Send ``request``, waiting and resending while the failure class is retryable.
 
     A stream is read until it produces output; a stream that fails or ends
     before that counts as a failed attempt. Output is never resent. The last
     failure reaches the caller unchanged except for ``x-should-retry: false``.
-    Local deadlines and client disconnects are never retried.
+    Local deadlines and client disconnects are never retried. With ``adapted``,
+    a request the provider refuses as invalid is resent without its optional parts.
     """
     attempt = 0
     waited = 0.0
@@ -312,6 +318,12 @@ def open_with_policy(
         if admission:
             admission.release(lease)
 
+    def adapt(status: int | None, body: object) -> bool:
+        if adapted is None or not adapted.refused(status, body):
+            return False
+        adapted.apply_to(request)
+        return True
+
     while True:
         lease = admission.acquire() if admission else None
         try:
@@ -322,13 +334,16 @@ def open_with_policy(
                 body = exc.read(_ERROR_BODY_BYTES) if exc.fp is not None else b""
             except (OSError, ValueError):
                 body = b""
+            if adapt(exc.code, body):
+                exc.close()
+                continue
             error_class = classify(exc.code, body)
             reason = describe(error_class, exc.code, body)
             if retry(error_class, exc.code, exc.headers, reason):
                 exc.close()
                 continue
             give_up(reason)
-            raise _final_error(exc, body) from None
+            raise _final_error(exc, body, retried_here=policy.enabled) from None
         except (URLError, OSError, HTTPException) as exc:
             release(lease)
             local = _is(exc, "DeadlineExceeded") or _is(exc, "ClientDisconnected")
@@ -341,6 +356,8 @@ def open_with_policy(
             release(lease)
             raise
         if not streaming:
+            if adapted is not None:
+                adapted.accepted()
             state.succeeded()
             if attempt:
                 note(f"succeeded after {attempt} retries")
@@ -354,10 +371,16 @@ def open_with_policy(
                 raise
             prefix, verdict, data = b"", "ended", None
         if verdict == "ok":
+            if adapted is not None:
+                adapted.accepted()
             state.succeeded()
             if attempt:
                 note(f"succeeded after {attempt} retries")
             return PrefixedResponse(response, prefix), lease
+        if data and adapt(None, data):
+            response.close()
+            release(lease)
+            continue
         error_class = classify(None, data, stream_before_output=True) if data else "stream_interrupted"
         reason = describe(error_class, None, data) if data else "stream_interrupted (stream ended before output)"
         if retry(error_class, None, None, reason):

@@ -20,3 +20,9 @@ config = GatewayConfig(..., retry_policy=RetryPolicy(max_retries=10, delay_secon
 ```
 
 The launchers read the same settings from the `[retry]` table of their configuration file.
+
+## Requests a provider refuses
+
+Providers support different parts of the API they copy. With `adapt_requests=True`, a request refused as invalid (HTTP 400 or 422, or an error before any output) is sent again at once without its optional parts. If that works, later requests put the parts back one at a time, so only what this model refuses stays out. The gateway keeps this in memory, per model, until it stops, and writes each step to `retry_log`.
+
+Pictures and grouped tools are left out only as a last resort. Refused keys, used-up allowances, unknown models and conversations that are too long are never handled this way. The option is off by default because it changes requests; the launchers turn it on.
