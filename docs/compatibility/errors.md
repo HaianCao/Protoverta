@@ -159,8 +159,9 @@ An answer that stops early, an error the provider reports, `content_filter` and
 a Messages `refusal` still fail, with the reason in the message.
 
 In requests, the profile leaves out hints and provider-hosted tools, turns
-unreadable history items into text, gives repeated call IDs unique ones, and
-pairs every call with a result, in the order of the calls. Codex compaction state and stored responses
+unreadable history items into text, gives repeated call IDs unique ones, leaves
+out blank messages, and puts a result for every call directly after the calls,
+in their order. Codex compaction state and stored responses
 belong to one provider and are still refused. So is Anthropic's `web_search`.
 
 Live route-doctor checks (`--allow-live`) record the resulting outcome, so the
@@ -197,13 +198,13 @@ Each failed attempt is classified by `protoverta.error_classes.classify` from th
 | `network` | connection refused/reset, DNS failure, socket timeout | yes |
 | `stream_interrupted` | a stream that fails or ends before any output | yes |
 | `backend_mismatch` | "created under a different Azure OpenAI resource" | yes |
-| `unknown` | anything not recognised below | yes |
+| `unknown` | anything not recognised below | yes; twice at most while the provider repeats the same words |
 | `auth` | 401, 403, "invalid api key", "unauthorized client" | no |
 | `billing` | 402, "insufficient credits/quota", 429 for a daily, weekly or monthly allowance | no |
-| `model_not_found` | 404, "not a valid model ID", "model … not found" | no |
+| `model_not_found` | 404, 410, "not a valid model ID", "model … not found" | no |
 | `context_length` | 413, "maximum context length" | no |
 | `content_policy` | content filter, "flagged by the safety system" | no |
-| `invalid_request` | other 400/422 `invalid_request_error` | no |
+| `invalid_request` | other 400/422 `invalid_request_error`; 405, 415 and other statuses about the request itself | no |
 
 Rules:
 

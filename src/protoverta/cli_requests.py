@@ -190,12 +190,12 @@ def _codex_function(tool: dict[str, Any], *, nested: bool = False) -> dict[str, 
 def _codex_tools(value: Any, *, custom: bool, search: bool) -> list[dict[str, Any]]:
     """The callable tools; hosted ones run at their own provider only."""
     tools: list[dict[str, Any]] = []
-    seen: set[tuple[Any, Any]] = set()
+    seen: set[tuple[str, str]] = set()
     for tool in dicts(value):
-        kind = tool.get("type")
-        if (kind, tool.get("name")) in seen:
+        kind, name = text_or_empty(tool.get("type")), text_or_empty(tool.get("name"))
+        if (kind, name) in seen:
             continue
-        seen.add((kind, tool.get("name")))
+        seen.add((kind, name))
         if kind == "function":
             tools.append(_codex_function(tool))
         elif kind == "namespace":
@@ -254,6 +254,8 @@ def _codex_items(value: list[Any], target: Protocol, *, custom: bool, search: bo
             items.append(item)  # The strict decoder reports it.
             continue
         kind = item.get("type", "message")
+        if not isinstance(kind, str):
+            raise ConversionError("input.type must be a string")
         if kind == "message":
             if item.get("role") == "user":
                 ids.next_turn()
@@ -319,7 +321,7 @@ def clean_codex_request(body: dict[str, Any], target: Protocol, *, search: bool 
         result["input"] = _codex_items(items, target, custom=custom, search=search)
         order_tool_results(result, Protocol.RESPONSES)
     choice = result.get("tool_choice")
-    names = {tool.get("name") for tool in dicts(result.get("tools"))}
+    names = [tool.get("name") for tool in dicts(result.get("tools"))]
     if isinstance(choice, dict) and choice.get("namespace") is None and choice.get("name") not in names:
         result["tool_choice"] = "auto"
     if not result.get("tools"):

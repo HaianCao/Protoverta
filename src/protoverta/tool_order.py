@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from .core import Protocol
-from .json_shapes import dicts
+from .json_shapes import dicts, text_or_empty
 
 _OUTPUTS = frozenset({"function_call_output", "custom_tool_call_output", "local_shell_call_output"})
 
@@ -28,7 +28,7 @@ def _results(items: list[Any], index: int, protocol: Protocol) -> list[_Place]:
     if protocol == Protocol.CHAT:
         return [(items, index, item.get("tool_call_id"))] if item.get("role") == "tool" else []
     if protocol == Protocol.RESPONSES:
-        return [(items, index, item.get("call_id"))] if item.get("type") in _OUTPUTS else []
+        return [(items, index, item.get("call_id"))] if text_or_empty(item.get("type")) in _OUTPUTS else []
     content = item.get("content")
     if item.get("role") != "user" or not isinstance(content, list):
         return []

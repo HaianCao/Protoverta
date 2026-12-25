@@ -1,9 +1,10 @@
-"""Rearrange client history into the shape Chat Completions can hold.
+"""Rearrange client history into the shape the target API can hold.
 
-Chat stores assistant text beside its tool calls rather than in order, and a
-tool message holds text only. Coding CLIs routinely produce both: a remark after
-a tool call, or a tool that returns a screenshot. Because the CLI resends its
-whole history, rejecting such a turn would block every later request too.
+Every API but Responses wants the results of a turn directly after its calls,
+and refuses empty messages. An interrupted turn, or parallel calls that a CLI
+stores one by one, break that. Chat also stores assistant text beside its tool
+calls rather than in order, and a tool message holds text only. Because the CLI
+resends its whole history, one such turn would block every later request too.
 
 Only client profiles enable this. Strict conversion keeps rejecting these turns.
 """
@@ -16,6 +17,67 @@ from dataclasses import replace
 from .core import Part, Turn
 
 _MEDIA = {"image", "document"}
+
+
+def _answered_in_place(turns: list[Turn]) -> bool:
+    """Whether each turn's results directly follow its calls."""
+    waiting: set[str] = set()
+    for turn in turns:
+        results = {part.call_id for part in turn.parts if part.kind == "tool_result"}
+        if results - waiting or waiting and not results:
+            return False
+        waiting -= results
+        waiting |= {part.call_id for part in turn.parts if part.kind == "tool_call"}
+    return not waiting
+
+
+def pair_results(turns: list[Turn]) -> list[Turn]:
+    """Put the results of every assistant turn directly after it.
+
+    A remark made while results are outstanding joins the turn with the calls,
+    so a history that ends with a result still does.
+    """
+    if _answered_in_place(turns):
+        return turns
+    results = {part.call_id: part for turn in turns for part in turn.parts if part.kind == "tool_result"}
+    called = {part.call_id for turn in turns for part in turn.parts if part.kind == "tool_call"}
+    paired: list[Turn] = []
+    asking = Turn("assistant")
+    waiting: set[str] = set()
+    for turn in turns:
+        waiting -= {part.call_id for part in turn.parts if part.kind == "tool_result"}
+        rest = [part for part in turn.parts if part.kind != "tool_result" or part.call_id not in called]
+        calls = [part.call_id for part in turn.parts if part.kind == "tool_call"]
+        if turn.role == "assistant" and waiting and not calls:
+            asking.parts[:0] = rest
+            continue
+        if rest:
+            paired.append(replace(turn, parts=rest))
+        if calls:
+            asking = paired[-1]
+            waiting.update(call_id for call_id in calls if call_id in results)
+            paired.append(Turn("user", [results[call_id] for call_id in calls if call_id in results]))
+    return [turn for turn in paired if turn.parts]
+
+
+def _is_blank(part: Part) -> bool:
+    return part.kind == "text" and not part.text.strip()
+
+
+def drop_blank_text(turns: list[Turn]) -> list[Turn]:
+    """Leave out text without content, and turns that hold nothing else."""
+    kept = []
+    for turn in turns:
+        parts = [
+            replace(part, result_parts=[item for item in part.result_parts if not _is_blank(item)] or None)
+            if part.result_parts
+            else part
+            for part in turn.parts
+            if not _is_blank(part)
+        ]
+        if parts:
+            kept.append(replace(turn, parts=parts))
+    return kept or turns
 
 
 def _split_result(part: Part) -> tuple[Part, list[Part]]:

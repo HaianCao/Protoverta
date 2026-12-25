@@ -991,6 +991,15 @@ def _check_call_ids(turn: Turn, calls: set[str], results: set[str]) -> None:
             results.add(part.call_id)
 
 
+def _start_with_user(turns: list[Turn]) -> list[Turn]:
+    """Messages refuses a history that opens with the assistant, as after an interrupted resume."""
+    first = next((index for index, turn in enumerate(turns) if turn.role not in ("system", "developer")), None)
+    if first is None or turns[first].role != "assistant":
+        return turns
+    note = Turn("user", [Part("text", text="[The start of this conversation is not available]")])
+    return [*turns[:first], note, *turns[first:]]
+
+
 def _join_user_turns(turns: list[Turn]) -> list[Turn]:
     """One user message for the results of parallel calls and the text after them.
 
@@ -1272,9 +1281,9 @@ def convert_request(
 ) -> dict[str, Any]:
     """Convert JSON input, including stream requests; reject unsupported semantics.
 
-    ``arrange_history`` lets a Chat target reorder turns it cannot hold as
-    written (see :mod:`protoverta.chat_layout`) instead of rejecting them. For
-    a Messages target it joins consecutive user turns.
+    ``arrange_history`` leaves out blank text and reorders turns the target
+    cannot hold as written (see :mod:`protoverta.chat_layout`) instead of
+    rejecting them. For a Messages target it also joins consecutive user turns.
     """
     source, target = Protocol(source), Protocol(target)
     if type(responses_penalties) is not bool:
@@ -1335,12 +1344,16 @@ def convert_request(
         else None
     )
     request.output_format = decode_output_format(body, source)
-    if arrange_history and target == Protocol.CHAT:
-        from .chat_layout import arrange_for_chat
+    if arrange_history:
+        from .chat_layout import arrange_for_chat, drop_blank_text, pair_results
 
-        request.turns = arrange_for_chat(request.turns)
-    elif arrange_history and target == Protocol.MESSAGES:
-        request.turns = _join_user_turns(request.turns)
+        request.turns = drop_blank_text(request.turns)
+        if target != Protocol.RESPONSES:
+            request.turns = pair_results(request.turns)
+        if target == Protocol.CHAT:
+            request.turns = arrange_for_chat(request.turns)
+        elif target == Protocol.MESSAGES:
+            request.turns = _start_with_user(_join_user_turns(request.turns))
     _check_turns(request, target, messages_mid_system=messages_mid_system)
     output = CODECS[target].encode_request(request)
     if responses_penalties:
