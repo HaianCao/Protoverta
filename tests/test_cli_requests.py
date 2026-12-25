@@ -143,6 +143,19 @@ def test_codex_call_without_a_result_gets_a_note(target):
     assert pairs(codex([user(), call(), user("next")], target)) == (["c1"], ["c1"])
 
 
+@pytest.mark.parametrize("target", TARGETS)
+def test_an_interrupted_call_does_not_take_a_later_result(target):
+    items = [user(), call("call_0"), user("stop, try again"), call("call_0"), output("call_0", "42")]
+    text = json.dumps(codex(items, target))
+    assert text.index("No result was recorded") < text.index("try again") < text.index('"42"')
+    history = [{"role": "user", "content": "go"}, {"role": "assistant", "content": [use("call_0")]}]
+    history += [{"role": "user", "content": "stop, try again"}, {"role": "assistant", "content": [use("call_0")]}]
+    history += [{"role": "user", "content": [result("call_0", "42")]}]
+    if target == Protocol.CHAT:
+        text = json.dumps(claude(history))
+        assert text.index("No result was recorded") < text.index("try again") < text.index('"42"')
+
+
 def test_codex_hints_and_hosted_tools_are_left_out():
     tools = [
         {**SHELL, "output_schema": {}, "strict": None},

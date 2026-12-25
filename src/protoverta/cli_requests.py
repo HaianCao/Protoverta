@@ -94,6 +94,13 @@ class _CallIds:
         self.any_format = target == Protocol.CHAT
         self.used: set[str] = set()
         self.waiting: dict[str, deque[str]] = {}
+        self.abandoned: set[str] = set()
+        self.turns: dict[str, int] = {}
+        self.turn = 0
+
+    def next_turn(self) -> None:
+        """Calls after this user message belong to another answer of the model."""
+        self.turn += 1
 
     def call(self, value: Any) -> str:
         original = value if isinstance(value, str) else ""
@@ -105,6 +112,10 @@ class _CallIds:
             count += 1
             call_id = f"{base[:56]}_{count}"
         self.used.add(call_id)
+        if self.turns.get(original) != self.turn:
+            # An interrupted call must not take the result of a later one with its ID.
+            self.abandoned.update(self.waiting.pop(original, ()))
+        self.turns[original] = self.turn
         self.waiting.setdefault(original, deque()).append(call_id)
         return call_id
 
@@ -114,7 +125,7 @@ class _CallIds:
         return waiting.popleft() if waiting else None
 
     def unanswered(self) -> set[str]:
-        return {call_id for waiting in self.waiting.values() for call_id in waiting}
+        return self.abandoned.union(*self.waiting.values())
 
 
 def conversation_call_ids(*bodies: dict[str, Any]) -> set[str]:
@@ -254,6 +265,8 @@ def _codex_items(value: list[Any], target: Protocol, *, custom: bool, search: bo
             continue
         kind = item.get("type", "message")
         if kind == "message":
+            if item.get("role") == "user":
+                ids.next_turn()
             items.append(
                 {"type": "message", "role": item.get("role"), "content": _codex_content(item.get("content"), target)}
             )
@@ -416,6 +429,8 @@ def _claude_messages(value: list[Any], target: Protocol) -> list[Any]:
         if not isinstance(message, dict):
             messages.append(message)  # The strict decoder reports it.
             continue
+        if message.get("role") == "user":
+            ids.next_turn()
         content = message.get("content")
         if not isinstance(content, list):
             messages.append(_fields(message, "role", "content"))
