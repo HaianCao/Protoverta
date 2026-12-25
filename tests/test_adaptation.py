@@ -297,3 +297,20 @@ def test_retry_loop_resends_at_once_and_drops_the_beta_header(in_stream):
     assert b"content_block_start" in response.read()
     assert [header for _, header in sent] == ["x", None]
     assert not waits
+
+
+@pytest.mark.parametrize("protocol", ["chat", "messages", "responses"])
+@pytest.mark.parametrize("kind", [None, 1, {}, ["text"]])
+def test_a_type_that_is_not_text_does_not_break_the_adaptation(protocol, kind):
+    odd = {"type": kind, "text": "x"}
+    body = {
+        "model": "m",
+        "messages": [{"role": "user", "content": [odd]}],
+        "input": [odd],
+        "tools": [odd],
+        "max_tokens": 5,
+        "temperature": 1,
+    }
+    request = RequestAdapter(protocol).start(json.dumps(body).encode())
+    assert request.refused(400, b'{"error":{"message":"Invalid request"}}')
+    assert json.loads(request.data)["model"] == "m"

@@ -42,15 +42,16 @@ _FUNCTION = re.compile(r"<function=([^>\s]+)>(.*?)</function>(?=\s*(?:<|\[|$))",
 _INVOKE = re.compile(
     r"""<((?:[\w-]+:)?)invoke\s+name=["']([^"']+)["']\s*>(.*?)</\1invoke>(?=\s*(?:<|\[|$))""", re.DOTALL
 )
-_PARAMETER = re.compile(r"<parameter=([^>\s]+)>(.*?)</parameter>(?=\s*(?:<parameter=|$))", re.DOTALL)
+_PARAMETER = re.compile(r"\s*<parameter=([^>\s]+)>(.*?)</parameter>(?=\s*(?:<parameter=|$))", re.DOTALL)
 _NAMED_PARAMETER = re.compile(
-    r"""<((?:[\w-]+:)?)parameter\s+name=["']([^"']+)["'][^>]*>(.*?)</\1parameter>(?=\s*(?:<\1parameter\s|$))""",
+    r"""\s*<((?:[\w-]+:)?)parameter\s+name=["']([^"']+)["'][^>]*>(.*?)</\1parameter>(?=\s*(?:<\1parameter\s|$))""",
     re.DOTALL,
 )
-_KEYED = re.compile(r"([\w.:/-]+)\s*((?:<arg_key>.*?</arg_key>\s*<arg_value>.*?</arg_value>\s*)*)(?=</)", re.DOTALL)
+_KEYED = re.compile(r"([\w.:/-]+)(?=\s*(?:<arg_key>|</))")
 _KEYED_PARAMETER = re.compile(
-    r"<arg_key>(.*?)</arg_key>\s*<arg_value>(.*?)</arg_value>(?=\s*(?:<arg_key>|$))", re.DOTALL
+    r"\s*<arg_key>([^<]*)</arg_key>\s*<arg_value>(.*?)</arg_value>(?=\s*(?:<arg_key>|</))", re.DOTALL
 )
+_KEYED_END = re.compile(r"\s*(?=</)")
 
 
 def _typed(value: str, schema: Any) -> Any:
@@ -68,6 +69,19 @@ def _typed(value: str, schema: Any) -> Any:
 def _unwrapped(value: str) -> str:
     """Without the one line break that sets a value apart from its tags."""
     return value.removeprefix("\n").removesuffix("\n")
+
+
+def _pairs(parameter: re.Pattern[str], text: str, position: int = 0) -> tuple[list[tuple[str, str]], int]:
+    """Names and values that follow each other directly, and where they end.
+
+    Read one by one: a single expression for all of them, or a search for each
+    start, takes far too long when a closing tag is missing.
+    """
+    pairs = []
+    while found := parameter.match(text, position):
+        pairs.append((found[found.re.groups - 1], found[found.re.groups]))
+        position = found.end()
+    return pairs, position
 
 
 class _NotACall(ValueError):
@@ -158,18 +172,17 @@ class TextCalls:
             value, end = json.JSONDecoder().raw_decode(text, position)
             return [self._from_json(item) for item in (value if isinstance(value, list) else [value])], end
         if function := _FUNCTION.match(text, position):
-            pairs = [(name, value) for name, value in _PARAMETER.findall(function[2])]
-            return [self._from_pairs(function[1], pairs, _PARAMETER.sub("", function[2]))], function.end()
+            return [self._from_tags(function[1], _PARAMETER, function[2])], function.end()
         if invoke := _INVOKE.match(text, position):
-            pairs = [(name, value) for _, name, value in _NAMED_PARAMETER.findall(invoke[3])]
-            return [self._from_pairs(invoke[2], pairs, _NAMED_PARAMETER.sub("", invoke[3]))], invoke.end()
+            return [self._from_tags(invoke[2], _NAMED_PARAMETER, invoke[3])], invoke.end()
         if named := _NAMED.match(text, position):
             value, end = json.JSONDecoder().raw_decode(text, named.end())
             fence = _FENCE_END.match(text, end) if "```" in named[0] else None
             return [self._call(named[1], value)], fence.end() if fence else end
         if keyed := _KEYED.match(text, position):
-            pairs = _KEYED_PARAMETER.findall(keyed[2])
-            return [self._from_pairs(keyed[1], pairs, _KEYED_PARAMETER.sub("", keyed[2]))], keyed.end()
+            pairs, end = _pairs(_KEYED_PARAMETER, text, keyed.end())
+            if closing := _KEYED_END.match(text, end):
+                return [self._from_pairs(keyed[1], pairs)], closing.end()
         raise _NotACall
 
     def _from_json(self, value: Any) -> Call:
@@ -182,9 +195,13 @@ class TextCalls:
         arguments = value[keys[0]] if keys else {}
         return self._call(name, json.loads(arguments) if isinstance(arguments, str) else arguments)
 
-    def _from_pairs(self, name: str, pairs: list[Any], rest: str) -> Call:
-        if rest.strip():
+    def _from_tags(self, name: str, parameter: re.Pattern[str], text: str) -> Call:
+        pairs, end = _pairs(parameter, text)
+        if text[end:].strip():
             raise _NotACall
+        return self._from_pairs(name, pairs)
+
+    def _from_pairs(self, name: str, pairs: list[tuple[str, str]]) -> Call:
         known = self.find_tool(name)
         schema = self.schemas.get(known or "")
         properties = schema.get("properties") if isinstance(schema, dict) else None

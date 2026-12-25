@@ -217,3 +217,20 @@ def test_a_required_call_that_did_not_come_is_left_to_the_cli(lenient):
     policy = BoundToolPolicy({"tools": [tool], "tool_choice": "required"}, "chat", client_checks_calls=lenient)
     with contextlib.nullcontext() if lenient else pytest.raises(ToolPolicyViolation):
         policy.finish()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<tool_call>Read" + "<arg_key>a</arg_key><arg_value>b</arg_value>" * 500,
+        "<tool_call>Read" + "<arg_key>a</arg_key>" * 500,
+        "<function=Read>" + "<parameter=a>" * 20_000 + "</function>",
+        '<invoke name="Read">' + '<parameter name="a">' * 10_000 + "</invoke>",
+    ],
+)
+def test_missing_closing_tags_do_not_stall_the_answer(text):
+    started = time.monotonic()
+    shown, _, calls, _ = read(text)
+    assert time.monotonic() - started < 5
+    assert not calls
+    assert shown == text

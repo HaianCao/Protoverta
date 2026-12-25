@@ -58,6 +58,10 @@ def _messages(body: Body) -> list[Body]:
     return dicts(body.get("messages"))
 
 
+def _kind(part: Body, default: str = "") -> str:
+    return text_or_empty(part.get("type", default))
+
+
 def _tools(body: Body) -> list[Body]:
     return dicts(body.get("tools"))
 
@@ -231,7 +235,7 @@ def _messages_cache(body: Body) -> None:
 def _known_blocks(blocks: list[Any]) -> list[Any]:
     result: list[Any] = []
     for block in blocks:
-        if isinstance(block, dict) and block.get("type") not in _KNOWN_BLOCKS:
+        if isinstance(block, dict) and _kind(block) not in _KNOWN_BLOCKS:
             result += claude_blocks([block])
             continue
         if isinstance(block, dict):
@@ -334,9 +338,9 @@ def _responses_extras(body: Body) -> None:
 def _responses_items(body: Body) -> None:
     if not isinstance(body.get("input"), list):
         return
-    body["input"] = [i for i in body["input"] if not (isinstance(i, dict) and i.get("type") in _PROVIDER_ITEMS)]
+    body["input"] = [i for i in body["input"] if not (isinstance(i, dict) and _kind(i) in _PROVIDER_ITEMS)]
     for item in dicts(body["input"]):
-        fields = _ITEM_FIELDS.get(item.get("type", "message"))
+        fields = _ITEM_FIELDS.get(_kind(item, "message"))
         if fields is not None:
             _keep(item, fields)
         for block in dicts(item.get("content")):
@@ -362,7 +366,7 @@ def _responses_format(body: Body) -> None:
 def _responses_hosted_tools(body: Body) -> None:
     if "tools" in body:
         body["tools"] = [
-            tool for tool in _tools(body) if tool.get("type") in _CLIENT_TOOLS or tool.get("execution") == "client"
+            tool for tool in _tools(body) if _kind(tool) in _CLIENT_TOOLS or tool.get("execution") == "client"
         ]
         if not body["tools"]:
             _drop(body, "tools", "tool_choice")
