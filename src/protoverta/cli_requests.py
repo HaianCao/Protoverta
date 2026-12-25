@@ -23,8 +23,10 @@ from collections import deque
 from typing import Any
 
 from .core import ConversionError, Protocol, _arguments
+from .documents import decode_pdf
 from .errors import UnsupportedFeatureError
 from .formats import _portable_schema
+from .images import decode_image
 from .json_shapes import as_json, dicts, text_or_empty
 from .tool_order import order_tool_results
 
@@ -49,6 +51,33 @@ def _fields(value: dict[str, Any], *names: str) -> dict[str, Any]:
 def portable_effort(effort: Any) -> str | None:
     """The nearest effort level every protocol defines; None leaves it to the provider."""
     return _EFFORTS.get(effort) if isinstance(effort, str) else None
+
+
+def _base64(data: Any) -> Any:
+    """The same data without the line breaks and with the padding that providers insist on."""
+    if not isinstance(data, str):
+        return data
+    data = "".join(data.split()).rstrip("=")
+    return data + "=" * (-len(data) % 4)
+
+
+def _data_url(value: Any) -> Any:
+    if not isinstance(value, str) or not value.startswith("data:"):
+        return value
+    header, separator, data = value.partition(",")
+    return header.replace("data:image/jpg;", "data:image/jpeg;") + separator + _base64(data)
+
+
+def _readable(block: dict[str, Any], source: str) -> bool:
+    """Whether the picture or PDF can be sent; a damaged one would block the conversation for good."""
+    try:
+        if block["type"] in ("image", "input_image"):
+            decode_image(block, source)
+        else:
+            decode_pdf(block, source)
+    except ConversionError:
+        return False
+    return True
 
 
 def valid_arguments(value: Any) -> str:
@@ -167,11 +196,15 @@ def _codex_content(value: Any, target: Protocol) -> Any:
             blocks.append({"type": "input_text" if kind == "text" else kind, "text": text_or_empty(block.get("text"))})
         elif kind == "refusal":
             blocks.append({"type": "output_text", "text": text_or_empty(block.get("refusal"))})
-        elif kind == "input_image" and block.get("image_url"):
-            blocks.append(_fields(block, "type", "image_url", "detail"))
-        elif kind == "input_file" and block.get("file_data"):
-            names = ("type", "file_data") if target == Protocol.MESSAGES else ("type", "file_data", "filename")
-            blocks.append(_fields(block, *names))
+        elif kind == "input_image" and _readable(
+            image := {**_fields(block, "type", "detail"), "image_url": _data_url(block.get("image_url"))}, "responses"
+        ):
+            blocks.append(image)
+        elif kind == "input_file" and _readable(
+            file := {"type": kind, "file_data": _data_url(block.get("file_data"))}, "responses"
+        ):
+            name = {} if target == Protocol.MESSAGES else _fields(block, "filename")
+            blocks.append({**file, **name} if _readable({**file, **name}, "responses") else file)
         elif kind not in ("encrypted_content", "reasoning_text", "summary_text"):
             blocks.append({"type": "input_text", "text": f"[{kind} content is not available on this connection]"})
     return blocks
@@ -368,8 +401,9 @@ def _document(block: dict[str, Any]) -> list[dict[str, Any]]:
     source: dict[str, Any] = raw if isinstance(raw, dict) else {}
     title = text_or_empty(block.get("title"))
     kind = source.get("type")
-    if kind == "base64" and source.get("media_type") == "application/pdf":
-        return [{"type": "document", "source": _fields(source, "type", "media_type", "data")}]
+    pdf = {"type": "document", "source": {**_fields(source, "type", "media_type"), "data": _base64(source.get("data"))}}
+    if _readable(pdf, "messages"):
+        return [pdf]
     if kind == "text":
         text = text_or_empty(source.get("data"))
     elif kind == "content":
@@ -393,9 +427,14 @@ def claude_blocks(value: Any) -> list[dict[str, Any]]:
             blocks.append(note_block(text_or_empty(block.get("text"))))
         elif kind == "image":
             raw = block.get("source")
-            source: dict[str, Any] = raw if isinstance(raw, dict) else {}
-            if source.get("type") in ("base64", "url"):
-                blocks.append({"type": "image", "source": _fields(source, "type", "media_type", "data", "url")})
+            source = _fields(raw if isinstance(raw, dict) else {}, "type", "media_type", "data", "url")
+            if source.get("type") == "base64":
+                source["data"] = _base64(source.get("data"))
+            if source.get("media_type") == "image/jpg":
+                source["media_type"] = "image/jpeg"
+            image = {"type": "image", "source": source}
+            if _readable(image, "messages"):
+                blocks.append(image)
             else:
                 blocks.append(note_block("[Picture is not available on this connection]"))
         elif kind == "document":

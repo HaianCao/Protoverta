@@ -1,5 +1,6 @@
 """One odd item in a CLI's history must not block every later request."""
 
+import base64
 import json
 
 import pytest
@@ -273,3 +274,32 @@ def test_conversation_call_ids_reads_every_protocol():
     chat = {"messages": [{"role": "assistant", "tool_calls": [{"id": "1"}]}]}
     messages = {"messages": [{"role": "assistant", "content": [use("2")]}]}
     assert conversation_call_ids(chat, messages, {"input": [call("3")]}) == {"1", "2", "3"}
+
+
+PNG = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * 50).decode()
+PDF = base64.b64encode(b"%PDF-1.4 " + b"0" * 50).decode()
+
+
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize(
+    ("kind", "media", "data", "kept"),
+    [
+        ("image", "image/png", PNG[:20] + "\n" + PNG[20:], PNG),
+        ("image", "image/jpg", PNG.rstrip("="), PNG),
+        ("image", "image/svg+xml", PNG, None),
+        ("image", "image/png", "not base64", None),
+        ("image", "image/png", "", None),
+        ("document", "application/pdf", PDF.rstrip("="), PDF),
+        ("document", "application/pdf", PNG, None),
+    ],
+)
+def test_a_damaged_picture_or_pdf_becomes_a_note(target, kind, media, data, kept):
+    source = {"type": "base64", "media_type": media, "data": data}
+    # Claude Code never converts to its own protocol.
+    route = Protocol.RESPONSES if target == Protocol.MESSAGES else target
+    from_claude = claude([{"role": "user", "content": [{"type": kind, "source": source}]}], route)
+    name, block = ("image_url", "input_image") if kind == "image" else ("file_data", "input_file")
+    content = [{"type": block, name: f"data:{media};base64,{data}"}]
+    from_codex = codex([{"type": "message", "role": "user", "content": content}], target)
+    for body in map(json.dumps, (from_claude, from_codex)):
+        assert (kept in body and "not available" not in body) if kept else "is not available" in body
