@@ -3,8 +3,8 @@
 import pytest
 
 from protoverta.core import CODECS, Protocol
+from protoverta.gateway_handler import _classify_stream_failure
 from protoverta.resources import DeadlineExceeded, StreamLimitError
-from protoverta.server import _classify_stream_failure
 from protoverta.streaming import StreamError, UnsupportedReasoningError, UnsupportedStreamFeatureError
 
 

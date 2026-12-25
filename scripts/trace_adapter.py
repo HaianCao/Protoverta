@@ -11,7 +11,7 @@ from pathlib import Path
 
 from stream_diagnostics import StreamDiagnostics
 
-from protoverta import server
+from protoverta import gateway_request
 from protoverta.streaming import StreamDecoder
 
 
@@ -85,7 +85,7 @@ def main() -> int:
     observations = []
     request_limit = os.environ.pop("PROTOVERTA_PROBE_REQUEST_LIMIT", None)
     diagnostics = StreamDiagnostics(max_upstream_requests=int(request_limit) if request_limit is not None else None)
-    original = server.prepare_codex_request
+    original = gateway_request.prepare_codex_request
     original_feed = StreamDecoder.feed
 
     def prepare(body, target, **kwargs):
@@ -101,13 +101,13 @@ def main() -> int:
             observations.append({"public_reasoning_received": True})
         return deltas
 
-    server.prepare_codex_request = prepare
+    gateway_request.prepare_codex_request = prepare
     StreamDecoder.feed = feed
     try:
         with diagnostics.capture():
             return importlib.import_module(module_name).main()
     finally:
-        server.prepare_codex_request = original
+        gateway_request.prepare_codex_request = original
         StreamDecoder.feed = original_feed
         observations.extend(
             {"stream_error": failure["category"], "stage": failure["stage"], "operation": failure["operation"]}

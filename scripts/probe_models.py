@@ -8,7 +8,8 @@ import os
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener
 
-from protoverta.server import GatewayConfig, _RedirectBlocker
+from protoverta.gateway_handler import _RedirectBlocker
+from protoverta.server import GatewayConfig
 
 
 def probe(base_url: str, model: str, key: str, *, timeout: int = 90) -> dict:

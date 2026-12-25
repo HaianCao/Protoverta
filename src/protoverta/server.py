@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import copy
-import hashlib
 import io
 import json
 import secrets
 import socket
 import threading
-import time
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -17,7 +14,6 @@ from dataclasses import dataclass
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
-from urllib.error import HTTPError, URLError
 from urllib.parse import SplitResult, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -29,44 +25,38 @@ from .admission import (
     AdmissionStorageError,
     SharedAdmission,
 )
-from .capabilities import provider_prefix, request_features, route_policies
-from .cli_requests import clean_codex_request, conversation_call_ids, prepare_claude_request, scrub_unicode
-from .context import assess_context
+from .capabilities import provider_prefix
 from .core import (
-    ConversionError,
     Protocol,
-    _decode_usage,
-    convert_request,
-    convert_response,
 )
-from .discovery import USER_AGENT
-from .error_classes import RetryPolicy, error_detail, prompt_too_long
-from .errors import UnsupportedFeatureError
+from .error_classes import prompt_too_long
 from .failures import FailurePhase, gateway_failure
 from .gateway_config import GatewayConfig
-from .gateway_request import apply_upstream_reasoning
-from .json_wire import decode_json, encode_json
-from .lenient_stream import LenientDecoder, portable_answer
-from .lifetime import DisconnectWatch
+from .gateway_handler import (
+    REQUEST_HEADER_TIMEOUT,
+    REQUEST_SLOT_GRACE_SECONDS,
+    STREAM_HEARTBEAT_INTERVAL,
+    GatewayHandler,
+    GatewaySession,
+    half_close_and_drain,
+)
+from .json_wire import encode_json
+from .lenient_stream import LenientDecoder
 from .model_snapshot import ModelMetadataUnavailable
 from .namespaces import NamespaceMap
 from .observability import Observer, Outcome, RequestTrace
-from .profiles import prepare_codex_request
 from .resources import (
     ClientDisconnected,
     DeadlineExceeded,
     DeadlineInput,
-    NoAnswer,
     RequestBudget,
     StreamLimitError,
-    attach_budget,
 )
-from .retry import RetryState, open_with_policy, open_with_retry, retry_after, useful_to_client
+from .retry import RetryState, useful_to_client
 from .sse import SSEEvent, encode_sse
 from .stream_pipe import StreamTranscoder, StreamValidator
 from .stream_writer import StreamHeartbeatWriter
 from .streaming import (
-    Delta,
     DeltaTransform,
     EmptyAnswerError,
     StreamError,
@@ -75,17 +65,12 @@ from .streaming import (
     UpstreamReportedError,
 )
 from .tool_names import ToolNameMap
-from .tool_policy import BoundToolPolicy, ToolPolicyViolation, normalize_tool_policy
+from .tool_policy import BoundToolPolicy, ToolPolicyViolation
 from .tool_search import ClientToolSearchMap
 from .transport import DeadlineHTTPHandler, DeadlineHTTPSHandler
 
-STREAM_HEARTBEAT_INTERVAL = 15.0
-# Local clients send the request line and headers immediately.
-REQUEST_HEADER_TIMEOUT = 15.0
-# A handler releases its request slot just after the client has read the last
-# byte, so a client that sends its next request immediately can race the
-# release. Wait this long for a slot before answering 503.
-REQUEST_SLOT_GRACE_SECONDS = 0.5
+__all__ = ["GatewayConfig", "GatewayHTTPServer", "gateway_session", "make_handler", "serve"]
+
 _CAPACITY_RESPONSE = b"".join(
     line + b"\r\n"
     for line in (
@@ -96,6 +81,20 @@ _CAPACITY_RESPONSE = b"".join(
         b"",
     )
 )
+
+
+def make_handler(
+    config: GatewayConfig, *, upstream_open: Callable[..., Any] | None = None, observer: Observer | None = None
+) -> type[BaseHTTPRequestHandler]:
+    """Build the HTTP request handler class for ``config``.
+
+    ``upstream_open`` replaces the HTTPS opener (tests inject scripted
+    upstreams); ``observer`` receives one payload-free ``RequestObservation``
+    per request.
+    """
+    session = GatewaySession(config, upstream_open=upstream_open, observer=observer)
+    return type("Handler", (GatewayHandler,), {"session": session, "connection_limit": config.max_concurrent_requests})
+
 
 _PATHS = {
     "/v1/responses/compact": Protocol.RESPONSES,
@@ -142,32 +141,12 @@ def _classify_stream_failure(exc: BaseException, feature: str | None) -> tuple[s
     return "invalid_stream", "invalid_stream"
 
 
-def _half_close_and_drain(connection: socket.socket, *, limit: int) -> None:
-    """Finish a reply sent before the request was read, so close() does not reset.
-
-    Closing a socket with unread request bytes makes Windows send RST, which
-    can discard the reply the client has not read yet.
-    """
-    try:
-        connection.shutdown(socket.SHUT_WR)
-        deadline = time.monotonic() + 1
-        drained = 0
-        while drained < limit and (remaining := deadline - time.monotonic()) > 0:
-            connection.settimeout(remaining)
-            chunk = connection.recv(65536)
-            if not chunk:
-                break
-            drained += len(chunk)
-    except OSError:
-        pass
-
-
 class _RedirectBlocker(HTTPRedirectHandler):
     def redirect_request(self, request: Request, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
         return None
 
 
-def make_handler(
+def _old_make_handler(
     config: GatewayConfig, *, upstream_open: Callable[..., Any] | None = None, observer: Observer | None = None
 ) -> type[BaseHTTPRequestHandler]:
     """Build the HTTP request handler class for ``config``.
@@ -724,7 +703,7 @@ def make_handler(
                 self._trace.emit(observer)
                 if self._response_started and not self._body_read:
                     self.close_connection = True
-                    _half_close_and_drain(self.connection, limit=config.max_body_bytes)
+                    half_close_and_drain(self.connection, limit=config.max_body_bytes)
 
         def _dispatch_post(self) -> None:
             try:
@@ -819,709 +798,6 @@ def make_handler(
                 return None
             return length
 
-        def _prepare_post(self, protocol: Protocol, target_url: SplitResult, length: int) -> _PreparedRequest | None:
-            """Decode, adapt, convert and preflight; None once the client was answered."""
-            stage: FailurePhase = "request"
-            try:
-                raw_body = self.rfile.read(length)
-                self._body_read = True
-                try:
-                    payload = decode_json(raw_body)
-                except ConversionError:
-                    if config.client_profile == "strict":
-                        raise
-                    payload = decode_json(scrub_unicode(raw_body))
-                if not isinstance(payload, dict):
-                    raise ConversionError("request body must be a JSON object")
-                response_request = copy.deepcopy(payload)
-                self._trace.models(payload.get("model"), payload.get("model"), model_identity_salt)
-                if target_url.path in ("/v1/messages/count_tokens", "/v1/responses/input_tokens"):
-                    if target_url.query:
-                        raise ConversionError("count endpoint query parameters are unsupported")
-                    stage = "preflight"
-                    from .token_counting import NativeCountError, count_input
-
-                    count_lease = None
-                    try:
-                        if shared_admission is not None and config.token_count_mode == "native":
-                            count_lease = shared_admission.acquire()
-                        count, provenance = count_input(
-                            config, payload, protocol, upstream_open=upstream_open, budget=self._budget
-                        )
-                    except NativeCountError as exc:
-                        delay = retry_after(exc.headers)
-                        if shared_admission is not None and exc.status in (429, 503) and delay is not None:
-                            shared_admission.cooldown(delay)
-                        self._error(
-                            exc.status, str(exc), protocol, phase="upstream", path=target_url.path, headers=exc.headers
-                        )
-                        return None
-                    finally:
-                        if shared_admission is not None and count_lease is not None:
-                            try:
-                                shared_admission.release(count_lease)
-                            except AdmissionStorageError:
-                                pass
-                    self._context_headers = {
-                        "X-Protoverta-Count-Kind": provenance,
-                        "X-Protoverta-Count-Category": "exact"
-                        if provenance in ("provider-native", "operator-exact")
-                        else "estimate",
-                    }
-                    count_body: dict[str, Any] = {"input_tokens": count}
-                    if protocol == Protocol.RESPONSES:
-                        count_body["object"] = "response.input_tokens"
-                    self._trace.phase = "response"
-                    self._json(200, count_body)
-                    return None
-                streaming = payload.get("stream", False)
-                compact = target_url.path == "/v1/responses/compact"
-                if compact and (config.upstream_protocol != Protocol.RESPONSES or streaming or target_url.query):
-                    if config.upstream_protocol != Protocol.RESPONSES:
-                        raise UnsupportedFeatureError("compaction")
-                    raise ConversionError(
-                        "compaction requires a native non-streaming Responses upstream; opaque state cannot be translated"
-                    )
-                if not isinstance(streaming, bool):
-                    raise ConversionError("stream must be a boolean")
-                self._trace.streaming = streaming
-                cache_active = False
-                if (
-                    streaming
-                    and protocol == Protocol.MESSAGES
-                    and config.upstream_protocol != Protocol.MESSAGES
-                    and config.messages_usage_policy == "strict"
-                ):
-                    raise ConversionError(
-                        "incremental Messages output requires input usage before the first event; this route cannot provide it"
-                    )
-                claude_beta = (
-                    config.client_profile == "claude"
-                    and protocol == Protocol.MESSAGES
-                    and target_url.query == "beta=true"
-                )
-                if target_url.query and protocol != config.upstream_protocol and not claude_beta:
-                    raise ConversionError("query parameters cannot be translated between protocols")
-                tool_policy = None
-                from .logprobs import requested
-
-                text_logprobs = requested(payload, protocol)
-                if protocol == config.upstream_protocol:
-                    outbound = payload
-                    namespace_map = None
-                    tool_name_map = None
-                    search_map = None
-                else:
-                    from .prompt_cache import CacheCheckpoint
-
-                    cache_checkpoint = CacheCheckpoint()
-                    if config.prompt_caching == "ephemeral":
-                        payload = cache_checkpoint.prepare(payload, protocol, config)
-                        cache_active = cache_checkpoint.hint is not None
-                    namespace_map = None
-                    tool_name_map = None
-                    search_map = None
-                    if config.client_profile == "codex" and protocol == Protocol.RESPONSES:
-                        payload = clean_codex_request(
-                            payload, config.upstream_protocol, search=config.client_tool_search == "function"
-                        )
-                    elif config.client_profile == "claude" and protocol == Protocol.MESSAGES:
-                        payload = prepare_claude_request(payload, config.upstream_protocol)
-                    if protocol == Protocol.RESPONSES and config.client_tool_search == "function":
-                        search_map = ClientToolSearchMap()
-                        payload = search_map.prepare(payload)
-                    logical_tools = (
-                        search_map.snapshot_tools()
-                        if search_map is not None and search_map.enabled
-                        else copy.deepcopy(payload.get("tools") or [])
-                    )
-                    mid_system = (
-                        config.upstream_protocol == Protocol.MESSAGES
-                        and payload.get("model") in config.messages_system_models
-                    )
-                    if protocol == Protocol.RESPONSES and config.namespace_tools == "flatten":
-                        namespace_map = NamespaceMap()
-                        payload = namespace_map.prepare(payload)
-                    if config.tool_names == "alias":
-                        tool_name_map = ToolNameMap()
-                        payload = tool_name_map.prepare(payload, protocol)
-                    if config.client_profile == "codex" and protocol == Protocol.RESPONSES:
-                        payload = prepare_codex_request(
-                            payload,
-                            config.upstream_protocol,
-                            default_max_output_tokens=config.default_max_output_tokens,
-                            messages_mid_system=mid_system,
-                            public_reasoning=config.public_reasoning,
-                        )
-                        # Report the output cap actually introduced by this
-                        # gateway profile, without inventing a provider default.
-                        if (
-                            response_request.get("max_output_tokens") is None
-                            and payload.get("max_output_tokens") is not None
-                        ):
-                            response_request["max_output_tokens"] = payload["max_output_tokens"]
-                    payload, effective_choice, effective_parallel = normalize_tool_policy(payload, protocol)
-                    if protocol == Protocol.RESPONSES:
-                        response_request["tools"] = logical_tools
-                        if response_request.get("tool_choice") is None:
-                            response_request["tool_choice"] = effective_choice
-                        if response_request.get("parallel_tool_calls") is None:
-                            response_request["parallel_tool_calls"] = effective_parallel
-                    penalty_contract = (
-                        config.provider_profiles is not None
-                        and config.provider_profiles.supports_responses_penalties(
-                            config.upstream_base_url, config.upstream_protocol, payload.get("model")
-                        )
-                    )
-                    outbound = convert_request(
-                        payload,
-                        protocol,
-                        config.upstream_protocol,
-                        messages_mid_system=mid_system,
-                        public_reasoning=config.public_reasoning,
-                        text_logprobs=text_logprobs,
-                        responses_penalties=penalty_contract,
-                        arrange_history=config.client_profile != "strict",
-                    )
-                    if protocol == Protocol.RESPONSES:
-                        from .formats import decode_output_format
-
-                        # Unlike a bare response converter, the gateway has the
-                        # actual outbound request. No structured-output setting
-                        # means its requested mode is unconstrained text. This
-                        # says nothing about provider sampling or serving tier.
-                        if decode_output_format(outbound, config.upstream_protocol) is None:
-                            response_request["text"] = {"format": {"type": "text"}}
-                    if config.prompt_caching == "ephemeral":
-                        outbound = cache_checkpoint.restore(outbound)
-                if not compact:
-                    outbound = apply_upstream_reasoning(outbound, config.upstream_protocol, config.upstream_reasoning)
-                semantic_outbound = outbound
-                if config.provider_profiles is not None:
-                    outbound = config.provider_profiles.apply(
-                        config.upstream_base_url, config.upstream_protocol, outbound
-                    )
-                if protocol != config.upstream_protocol:
-                    tool_policy = BoundToolPolicy(
-                        outbound, config.upstream_protocol, client_checks_calls=config.client_profile != "strict"
-                    )
-                    if not tool_policy.allowed:
-                        # No callable catalog is sent. Enforce no calls locally
-                        # without sending unsupported tool flags to bare models.
-                        outbound.pop("tool_choice", None)
-                        outbound.pop("parallel_tool_calls", None)
-                    if protocol == Protocol.RESPONSES:
-                        for key in ("temperature", "top_p", "top_logprobs"):
-                            if outbound.get(key) is not None:
-                                response_request[key] = outbound[key]
-                self._trace.models(response_request.get("model"), outbound.get("model"), model_identity_salt)
-                stage = "preflight"
-                if config.capabilities is not None:
-                    from .evidence_identity import evidence_options
-
-                    config.capabilities.preflight(
-                        config.upstream_base_url,
-                        config.upstream_protocol,
-                        outbound,
-                        require_verified=config.require_verified_capabilities,
-                    )
-                    if semantic_outbound is not outbound:
-                        config.capabilities.preflight(
-                            config.upstream_base_url,
-                            config.upstream_protocol,
-                            semantic_outbound,
-                            require_verified=config.require_verified_capabilities,
-                        )
-                    if cache_active:
-                        config.capabilities.assess(
-                            config.upstream_base_url,
-                            config.upstream_protocol,
-                            outbound.get("model"),
-                            {"prompt_caching"},
-                        ).require(verified=config.require_verified_capabilities)
-                    if compact:
-                        config.capabilities.assess(
-                            config.upstream_base_url, config.upstream_protocol, outbound.get("model"), {"compaction"}
-                        ).require(verified=config.require_verified_capabilities)
-                    config.capabilities.assess_route(
-                        config.upstream_base_url,
-                        config.upstream_protocol,
-                        outbound.get("model"),
-                        request_features(payload, protocol)
-                        | request_features(outbound, config.upstream_protocol)
-                        | request_features(semantic_outbound, config.upstream_protocol)
-                        | ({"compaction"} if compact else set())
-                        | ({"prompt_caching"} if cache_active else set()),
-                        source_protocol=protocol,
-                        streaming=streaming,
-                        client_profile=config.client_profile,
-                        policies=route_policies(config),
-                        **evidence_options(config),
-                    ).require(
-                        verified=config.require_verified_routes
-                        or config.require_current_evidence
-                        or config.evidence_max_age_days is not None
-                    )
-                if config.context_preflight != "off" and not compact:
-                    record = (
-                        config.capabilities.lookup(
-                            config.upstream_base_url, config.upstream_protocol, outbound.get("model")
-                        )
-                        if config.capabilities
-                        else None
-                    )
-                    assessment = assess_context(
-                        outbound,
-                        config.upstream_protocol,
-                        record.context_window_tokens if record else None,
-                        policy=config.context_preflight,
-                        counter=config.token_counter,
-                    )
-                    self._context_headers = assessment.headers()
-                token_quota = None
-                token_amount = None
-                if config.shared_token_limit is not None:
-                    from .token_quota import (
-                        SharedTokenQuota,
-                        input_reserve,
-                        output_reserve,
-                    )
-
-                    if compact:
-                        raise ConversionError("token quota cannot account for opaque compaction input")
-                    if not isinstance(outbound.get("model"), str) or not outbound["model"]:
-                        raise ConversionError("token quota requires an exact model ID")
-                    token_amount = input_reserve(config, outbound).tokens + output_reserve(
-                        semantic_outbound, config.upstream_protocol
-                    )
-                    token_db = config.shared_admission_db
-                    if token_db is None:  # GatewayConfig requires one with a token limit.
-                        raise ConversionError("token quota requires a shared admission database")
-                    token_quota = SharedTokenQuota(
-                        token_db,
-                        provider_prefix(config.upstream_base_url) + "\0" + config.upstream_api_key,
-                        outbound["model"],
-                        limit=config.shared_token_limit,
-                        window=config.shared_window,
-                        lease=config.total_timeout + config.timeout + 5,
-                    )
-                from .routing import apply_openrouter
-
-                outbound = apply_openrouter(outbound, config.openrouter_provider, route_session_id)
-                if streaming and config.upstream_protocol == Protocol.CHAT and protocol != Protocol.CHAT:
-                    outbound["stream_options"] = {"include_usage": True}
-                data = encode_json(outbound)
-            except RecursionError:
-                self._error(
-                    422,
-                    "request nesting exceeds the supported depth",
-                    protocol,
-                    phase=stage,
-                    path=target_url.path,
-                    headers={"x-should-retry": "false"},
-                )
-                return None
-            except UnsupportedFeatureError as exc:
-                self._error(
-                    422,
-                    str(exc),
-                    protocol,
-                    code="unsupported_feature",
-                    phase=stage,
-                    feature=exc.feature,
-                    path=target_url.path,
-                    headers={"x-should-retry": "false"},
-                )
-                return None
-            except (json.JSONDecodeError, UnicodeError, ConversionError) as exc:
-                self._error(
-                    422, str(exc), protocol, phase=stage, path=target_url.path, headers={"x-should-retry": "false"}
-                )
-                return None
-            return _PreparedRequest(
-                outbound=outbound,
-                data=data,
-                streaming=streaming,
-                compact=compact,
-                response_request=response_request,
-                tool_name_map=tool_name_map,
-                namespace_map=namespace_map,
-                search_map=search_map,
-                tool_policy=tool_policy,
-                text_logprobs=text_logprobs,
-                token_quota=token_quota,
-                token_amount=token_amount,
-            )
-
-        def _exchange(self, protocol: Protocol, target_url: SplitResult, prepared: _PreparedRequest) -> None:
-            """Send the prepared request upstream and relay the response or failure."""
-            outbound = prepared.outbound
-            data = prepared.data
-            streaming = prepared.streaming
-            compact = prepared.compact
-            response_request = prepared.response_request
-            tool_name_map = prepared.tool_name_map
-            namespace_map = prepared.namespace_map
-            search_map = prepared.search_map
-            tool_policy = prepared.tool_policy
-            text_logprobs = prepared.text_logprobs
-            token_quota = prepared.token_quota
-            token_amount = prepared.token_amount
-            headers = {
-                "Content-Type": "application/json",
-                "Accept": "text/event-stream" if streaming else "application/json",
-                # Some providers' firewalls block Python's default name.
-                "User-Agent": USER_AGENT,
-            }
-            if config.auth_style == "bearer":
-                headers["Authorization"] = f"Bearer {config.upstream_api_key}"
-            else:
-                headers["x-api-key"] = config.upstream_api_key
-            if config.upstream_protocol == Protocol.MESSAGES:
-                headers["anthropic-version"] = self.headers.get("anthropic-version", "2023-06-01")
-                if protocol == Protocol.MESSAGES and self.headers.get("anthropic-beta"):
-                    headers["anthropic-beta"] = self.headers["anthropic-beta"]
-            upstream_url = (
-                config.upstream_url
-                + ("/compact" if compact else "")
-                + ("?" + target_url.query if target_url.query and protocol == config.upstream_protocol else "")
-            )
-            request = Request(upstream_url, data=data, headers=headers, method="POST")
-
-            def lenient_decoder() -> LenientDecoder | None:
-                if config.client_profile == "strict" or text_logprobs:
-                    return None
-                # Asked again after an empty answer, the model may really have nothing to add.
-                history = outbound.get("messages") or outbound.get("input")
-                # The last entry and the length identify it; a CLI may vary its system prompt.
-                asked = [outbound.get("model"), len(history), history[-1:]] if isinstance(history, list) else history
-                question = hashlib.sha256(encode_json(asked)).digest()
-                names = [] if tool_policy is None or tool_policy.choice == "none" else tool_policy.allowed
-                schemas: dict[str, Any] = {}
-                for tool in outbound.get("tools") or []:
-                    definition = tool.get("function") if config.upstream_protocol == Protocol.CHAT else tool
-                    if isinstance(definition, dict):
-                        schema = definition.get("parameters", definition.get("input_schema"))
-                        schemas[str(definition.get("name"))] = schema
-                return LenientDecoder(
-                    config.upstream_protocol,
-                    public_reasoning=config.public_reasoning,
-                    omit_reasoning=config.reasoning_output == "omit",
-                    model=str(outbound.get("model") or ""),
-                    tool_names=[name for _, name in names],
-                    tool_schemas=schemas,
-                    allow_empty=question in empty_answers,
-                    on_empty=lambda: empty_answers.append(question),
-                    used_call_ids=conversation_call_ids(response_request, outbound),
-                )
-
-            def restore_response(result: dict[str, Any]) -> dict[str, Any]:
-                if tool_name_map is not None:
-                    result = tool_name_map.restore(result, protocol)
-                mapped = namespace_map.restore(result) if namespace_map else copy.deepcopy(result)
-                if search_map is not None:
-                    mapped = search_map.restore(mapped)
-                if config.codex_model_safe_resume and protocol == Protocol.RESPONSES:
-                    from .harness_controls import guard_codex_closed_resume
-
-                    guard_codex_closed_resume(mapped, streaming=streaming)
-                if protocol == Protocol.RESPONSES:
-                    from .response_context import restore_request_context
-
-                    mapped = restore_request_context(mapped, response_request)
-                return mapped
-
-            lease = None
-            watch = None
-            token_leases: list[str] = []
-            successful_token_lease = None
-
-            def open_accounted(request: Request, *, timeout: float) -> Any:
-                identifier = (
-                    token_quota.reserve(token_amount) if token_quota is not None and token_amount is not None else None
-                )
-                if identifier is not None:
-                    token_leases.append(identifier)
-                response = open_upstream(request, timeout=timeout)
-                nonlocal successful_token_lease
-                successful_token_lease = identifier
-                return response
-
-            try:
-                budget = self._budget
-                watch = DisconnectWatch(self.connection, budget.cancel)
-                watch.__enter__()
-                attach_budget(request, budget)
-                adapted = adapter.start(data) if adapter is not None and not compact else None
-                if adapted is not None:
-                    adapted.apply_to(request)
-                if retry_policy is not None or adapted is not None:
-                    response, lease = open_with_policy(
-                        open_accounted,
-                        request,
-                        budget,
-                        retry_policy or RetryPolicy(enabled=False),
-                        config.upstream_protocol.value,
-                        streaming=streaming,
-                        state=retry_state,
-                        admission=shared_admission,
-                        log=config.retry_log,
-                        max_prefetch_bytes=config.max_body_bytes,
-                        adapted=adapted,
-                    )
-                else:
-                    response, lease = open_with_retry(
-                        open_accounted,
-                        request,
-                        budget,
-                        attempts=config.retry_attempts,
-                        max_wait=config.retry_max_wait,
-                        admission=shared_admission,
-                    )
-                with response:
-                    budget.remaining()
-                    if streaming:
-                        transform = (
-                            restore_response
-                            if protocol == Protocol.RESPONSES and protocol != config.upstream_protocol
-                            else None
-                        )
-                        profile_delta = (
-                            config.provider_profiles.stream_delta_restorer(
-                                config.upstream_base_url, config.upstream_protocol, outbound.get("model")
-                            )
-                            if config.provider_profiles is not None and protocol != config.upstream_protocol
-                            else None
-                        )
-                        search_delta = search_map.stream_delta if search_map is not None else None
-                        delta_fn: DeltaTransform | None
-                        if profile_delta is not None and search_delta is not None:
-
-                            def combined_delta(d: Delta) -> list[Delta]:
-                                return [search_delta(item) for item in profile_delta(d)]
-
-                            delta_fn = combined_delta
-                        else:
-                            delta_fn = profile_delta or search_delta
-                        self._stream(
-                            response,
-                            config.upstream_protocol,
-                            protocol,
-                            transform,
-                            decoder=lenient_decoder() if protocol != config.upstream_protocol else None,
-                            tool_name_transform=tool_name_map.decode if tool_name_map is not None else None,
-                            budget=budget,
-                            delta_transform=delta_fn,
-                            tool_policy=tool_policy,
-                            text_logprobs=text_logprobs,
-                            max_top_logprobs=outbound.get("top_logprobs") if text_logprobs else None,
-                        )
-                        return
-                    raw = bytearray()
-                    while len(raw) <= config.max_body_bytes:
-                        chunk = budget.read(response, min(4096, config.max_body_bytes + 1 - len(raw)), streaming=True)
-                        if not chunk:
-                            break
-                        raw.extend(chunk)
-                    if len(raw) > config.max_body_bytes:
-                        raise ConversionError("upstream response is too large")
-                    result = decode_json(raw)
-                    if not isinstance(result, dict):
-                        raise ConversionError("upstream returned a non-object JSON response")
-                    try:
-                        usage = _decode_usage(result.get("usage", {}), config.upstream_protocol)
-                        self._trace.usage(
-                            usage["input_tokens"],
-                            usage["output_tokens"],
-                            usage["cached_input_tokens"],
-                            usage["cache_creation_input_tokens"],
-                        )
-                    except (ValueError, TypeError, AttributeError):
-                        pass  # Diagnostics must never reject a native response.
-                    if config.provider_profiles is not None:
-                        result = config.provider_profiles.restore(
-                            config.upstream_base_url, config.upstream_protocol, outbound.get("model"), result
-                        )
-                    if protocol != config.upstream_protocol:
-                        answer_protocol = config.upstream_protocol
-                        custom = any(kind == "custom" for kind, _ in tool_policy.allowed) if tool_policy else False
-                        decoder = None if custom else lenient_decoder()
-                        if decoder is not None:
-                            result = portable_answer(result, decoder)
-                            answer_protocol = Protocol.CHAT
-                        result = convert_response(
-                            result,
-                            answer_protocol,
-                            protocol,
-                            public_reasoning=config.public_reasoning,
-                            text_logprobs=text_logprobs,
-                            max_top_logprobs=outbound.get("top_logprobs") if text_logprobs else None,
-                            omit_reasoning=config.reasoning_output == "omit",
-                            messages_usage_policy=config.messages_usage_policy,
-                        )
-                        if tool_policy is not None:
-                            tool_policy.check_result(result, protocol)
-                        result = restore_response(result)
-                    elif config.codex_model_safe_resume and protocol == Protocol.RESPONSES:
-                        from .harness_controls import guard_codex_closed_resume
-
-                        guard_codex_closed_resume(result)
-                    truncated = False
-                    if protocol == Protocol.CHAT:
-                        choices = result.get("choices")
-                        truncated = isinstance(choices, list) and any(
-                            isinstance(c, dict) and c.get("finish_reason") == "length" for c in choices
-                        )
-                    elif protocol == Protocol.MESSAGES:
-                        truncated = result.get("stop_reason") == "max_tokens"
-                    elif protocol == Protocol.RESPONSES and not compact:
-                        inc = result.get("incomplete_details")
-                        truncated = (
-                            result.get("status") == "incomplete"
-                            and isinstance(inc, dict)
-                            and inc.get("reason") == "max_output_tokens"
-                        )
-                    self._trace.phase = "response"
-                    if truncated:
-                        self._trace.outcome = "truncated_output"
-                    self._json(200, result, getattr(response, "headers", None))
-            except AdmissionDenied as exc:
-                self._error(
-                    429,
-                    str(exc),
-                    protocol,
-                    phase="admission",
-                    path=target_url.path,
-                    headers={"Retry-After": str(exc.retry_after)},
-                )
-                self._trace.outcome = "shared_admission"
-            except ClientDisconnected:
-                self._trace.outcome = "client_disconnected"
-                return
-            except (AdmissionStorageError, AdmissionPolicyError):
-                self._error(
-                    503,
-                    "Shared provider admission is unavailable or has conflicting policy.",
-                    protocol,
-                    phase="admission",
-                    path=target_url.path,
-                    headers={"x-should-retry": "false"},
-                )
-                self._trace.outcome = "admission_unavailable"
-            except HTTPError as exc:
-                try:
-                    raw = bytearray()
-                    while len(raw) <= config.max_body_bytes:
-                        chunk = budget.read(exc, min(4096, config.max_body_bytes + 1 - len(raw)), streaming=True)
-                        if not chunk:
-                            break
-                        raw.extend(chunk)
-                    if len(raw) > config.max_body_bytes:
-                        raise ValueError("upstream error is too large")
-                    error = decode_json(raw)
-                    if not isinstance(error, dict) or not isinstance(error.get("error"), dict):
-                        raise TypeError("not an API error object")
-                    too_long = prompt_too_long(exc.code, error)
-                    if protocol == config.upstream_protocol and 400 <= exc.code < 600 and not too_long:
-                        self._trace.phase = "upstream"
-                        self._raw_json(exc.code, bytes(raw), exc.headers)
-                    else:
-                        detail = error["error"]
-                        self._error(
-                            exc.code,
-                            error_detail(error)[1] or f"upstream HTTP {exc.code}",
-                            protocol,
-                            code="context_length_exceeded"
-                            if too_long
-                            else detail.get("code")
-                            if isinstance(detail.get("code"), str)
-                            else None,
-                            phase="upstream",
-                            path=target_url.path,
-                            headers=exc.headers,
-                        )
-                except (ValueError, TypeError, UnicodeError, OSError, HTTPException, RecursionError):
-                    self._error(
-                        exc.code,
-                        f"upstream HTTP {exc.code}",
-                        protocol,
-                        phase="upstream",
-                        path=target_url.path,
-                        headers=exc.headers,
-                    )
-                finally:
-                    self._trace.outcome = "upstream_http"
-                    self._trace.phase = "upstream"
-                    exc.close()
-            except (URLError, TimeoutError, OSError, HTTPException) as exc:
-                timeout = (
-                    isinstance(exc, TimeoutError) or isinstance(exc, URLError) and isinstance(exc.reason, TimeoutError)
-                )
-                cause = exc.reason if isinstance(exc, URLError) else exc
-                self._error(
-                    504 if timeout else 502,
-                    str(cause)
-                    if isinstance(cause, DeadlineExceeded | NoAnswer)
-                    else f"upstream transport error: {type(exc).__name__}",
-                    protocol,
-                    code=cause.kind
-                    if isinstance(cause, DeadlineExceeded)
-                    else "upstream_timeout"
-                    if timeout
-                    else "upstream_transport",
-                    phase="upstream",
-                    path=target_url.path,
-                    headers={"x-should-retry": "false"}
-                    if isinstance(cause, DeadlineExceeded) or retry_policy is not None
-                    else None,
-                )
-            except ToolPolicyViolation as exc:
-                self._error(
-                    502,
-                    str(exc),
-                    protocol,
-                    code="tool_policy_violation",
-                    phase="response",
-                    feature="tool_policy",
-                    path=target_url.path,
-                    headers={"x-should-retry": "false"},
-                )
-                self._trace.outcome = "invalid_response"
-            except UnsupportedFeatureError as exc:
-                self._error(
-                    422,
-                    str(exc),
-                    protocol,
-                    code="unsupported_feature",
-                    phase="response",
-                    feature=exc.feature,
-                    path=target_url.path,
-                    headers={"x-should-retry": "false"},
-                )
-            except (json.JSONDecodeError, UnicodeError, ConversionError, StreamError, RecursionError) as exc:
-                self._error(502, str(exc), protocol, code="invalid_response", phase="response", path=target_url.path)
-                self._trace.outcome = "invalid_response"
-            finally:
-                if token_quota is not None:
-                    for identifier in token_leases:
-                        try:
-                            measured = (
-                                (self._trace.input_tokens, self._trace.output_tokens)
-                                if identifier == successful_token_lease
-                                and self._trace.outcome in ("success", "truncated_output")
-                                else (None, None)
-                            )
-                            token_quota.reconcile(identifier, *measured)
-                        except AdmissionStorageError:
-                            pass  # Crash/storage failure retains a finite conservative lease.
-                if watch is not None:
-                    watch.__exit__(None, None, None)
-                if shared_admission is not None and lease is not None:
-                    try:
-                        shared_admission.release(lease)
-                    except AdmissionStorageError:
-                        pass  # A crashed/busy writer cannot retain a lease beyond its TTL.
-
     return Handler
 
 
@@ -1589,7 +865,7 @@ class GatewayHTTPServer(ThreadingHTTPServer):
         try:
             request.settimeout(1)
             request.sendall(_CAPACITY_RESPONSE)
-            _half_close_and_drain(request, limit=65536)
+            half_close_and_drain(request, limit=65536)
         except OSError:
             pass
         finally:

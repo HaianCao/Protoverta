@@ -278,7 +278,7 @@ FAILED = {
 
 
 def test_stream_failing_before_output_is_retried_on_a_native_route(monkeypatch):
-    from protoverta import server
+    from protoverta import gateway_handler
 
     good = sse(
         CREATED,
@@ -287,7 +287,7 @@ def test_stream_failing_before_output_is_retried_on_a_native_route(monkeypatch):
     upstream = Upstream(sse(CREATED, FAILED), b"", good)
     # The native validator would reject this deliberately short stream; only
     # the retry decision is under test, so let it pass bytes through.
-    monkeypatch.setattr(server, "StreamValidator", _PassThrough)
+    monkeypatch.setattr(gateway_handler, "StreamValidator", _PassThrough)
     with gateway(upstream, Protocol.RESPONSES) as address:
         status, _, payload = call(address, "/v1/responses", {"model": "m", "input": "hi", "stream": True})
     assert status == 200 and upstream.calls == 3

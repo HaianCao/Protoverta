@@ -250,7 +250,7 @@ def run_smoke(
         with (
             fixture_server(open_upstream) as upstream_origin,
             patch(
-                "protoverta.server.convert_request",
+                "protoverta.gateway_request.convert_request",
                 side_effect=inspect_conversion,
             ),
         ):

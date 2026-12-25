@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from protoverta import server as gateway
+from protoverta import gateway_handler
 from protoverta.core import Protocol
 from protoverta.server import GatewayConfig, gateway_session
 from protoverta.sse import SSEParser, encode_sse
@@ -165,7 +165,7 @@ def through_seed(response):
 @pytest.mark.parametrize("source,target", [(a.value, b.value) for a in Protocol for b in Protocol if a != b])
 def test_translated_stream_stays_readable_during_upstream_silence(monkeypatch, source, target):
     # Test-only interval; production is automatic at 15 seconds after payload.
-    monkeypatch.setattr(gateway, "STREAM_HEARTBEAT_INTERVAL", 0.03, raising=False)
+    monkeypatch.setattr(gateway_handler, "STREAM_HEARTBEAT_INTERVAL", 0.03, raising=False)
     with slow_upstream(source) as (base, release, paused, closed, _):
         config = GatewayConfig(
             source,
@@ -201,7 +201,7 @@ def test_translated_stream_stays_readable_during_upstream_silence(monkeypatch, s
 
 @pytest.mark.parametrize("terminal", [False, True])
 def test_native_forwarding_adds_no_keepalive(monkeypatch, terminal):
-    monkeypatch.setattr(gateway, "STREAM_HEARTBEAT_INTERVAL", 0.02, raising=False)
+    monkeypatch.setattr(gateway_handler, "STREAM_HEARTBEAT_INTERVAL", 0.02, raising=False)
     with (
         slow_upstream("chat", terminal_before_pause=terminal) as (base, release, paused, _, expected),
         gateway_session(GatewayConfig("chat", base, "synthetic", "local")) as origin,
@@ -224,7 +224,7 @@ def test_native_forwarding_adds_no_keepalive(monkeypatch, terminal):
 
 @pytest.mark.parametrize("deadline", ["progress", "total"])
 def test_heartbeats_do_not_renew_deadlines_or_produce_completion(monkeypatch, deadline):
-    monkeypatch.setattr(gateway, "STREAM_HEARTBEAT_INTERVAL", 0.03, raising=False)
+    monkeypatch.setattr(gateway_handler, "STREAM_HEARTBEAT_INTERVAL", 0.03, raising=False)
     with slow_upstream("chat") as (base, release, _, _, _):
         config = GatewayConfig(
             "chat",
@@ -252,7 +252,7 @@ def test_heartbeats_do_not_renew_deadlines_or_produce_completion(monkeypatch, de
 
 @pytest.mark.parametrize("mode", ["tool", "terminal", "bad_terminal"])
 def test_keepalive_during_arguments_and_unverified_eof(monkeypatch, mode):
-    monkeypatch.setattr(gateway, "STREAM_HEARTBEAT_INTERVAL", 0.03, raising=False)
+    monkeypatch.setattr(gateway_handler, "STREAM_HEARTBEAT_INTERVAL", 0.03, raising=False)
     with (
         slow_upstream(
             "chat", tool=mode == "tool", terminal_before_pause=mode != "tool", invalid_tail=mode == "bad_terminal"
@@ -281,7 +281,7 @@ def test_keepalive_during_arguments_and_unverified_eof(monkeypatch, mode):
 
 
 def test_first_unsupported_block_still_returns_http_422(monkeypatch):
-    monkeypatch.setattr(gateway, "STREAM_HEARTBEAT_INTERVAL", 0.02)
+    monkeypatch.setattr(gateway_handler, "STREAM_HEARTBEAT_INTERVAL", 0.02)
     with (
         slow_upstream("chat", unsupported_first=True) as (base, release, _, _, _),
         gateway_session(GatewayConfig("chat", base, "synthetic", "local")) as origin,
@@ -310,7 +310,7 @@ def test_first_unsupported_block_still_returns_http_422(monkeypatch):
 
 
 def test_client_disconnect_during_silence_closes_upstream_and_monitor(monkeypatch):
-    monkeypatch.setattr(gateway, "STREAM_HEARTBEAT_INTERVAL", 0.02)
+    monkeypatch.setattr(gateway_handler, "STREAM_HEARTBEAT_INTERVAL", 0.02)
     baseline = {thread.ident for thread in threading.enumerate() if thread.name == "protoverta-sse-heartbeat"}
     with (
         slow_upstream("chat", detect_disconnect=True) as (base, release, _, closed, _),

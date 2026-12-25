@@ -9,7 +9,8 @@ import pytest
 from test_gateway_capabilities import listener, post
 
 from protoverta.admission import AdmissionDenied, AdmissionStorageError, SharedAdmission
-from protoverta.server import REQUEST_SLOT_GRACE_SECONDS, GatewayConfig, GatewayHTTPServer, make_handler
+from protoverta.gateway_handler import REQUEST_SLOT_GRACE_SECONDS
+from protoverta.server import GatewayConfig, GatewayHTTPServer, make_handler
 
 
 def counting_connect(budget):

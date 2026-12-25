@@ -3,7 +3,7 @@
 import socket
 import time
 
-from protoverta import server
+from protoverta import gateway_handler
 from protoverta.server import GatewayConfig, gateway_session
 
 REQUEST = b"GET /v1/models HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer t\r\n\r\n"
@@ -19,7 +19,7 @@ def _first_line(sock):
 
 
 def test_connection_over_the_limit_receives_503_with_retry_after(monkeypatch):
-    monkeypatch.setattr(server, "REQUEST_HEADER_TIMEOUT", 30.0)
+    monkeypatch.setattr(gateway_handler, "REQUEST_HEADER_TIMEOUT", 30.0)
     with gateway_session(_config()) as url:
         port = int(url.rsplit(":", 1)[1])
         idle = [socket.create_connection(("127.0.0.1", port)) for _ in range(2)]
@@ -37,7 +37,7 @@ def test_connection_over_the_limit_receives_503_with_retry_after(monkeypatch):
 
 
 def test_silent_connections_release_their_slot_after_the_header_deadline(monkeypatch):
-    monkeypatch.setattr(server, "REQUEST_HEADER_TIMEOUT", 0.5)
+    monkeypatch.setattr(gateway_handler, "REQUEST_HEADER_TIMEOUT", 0.5)
     with gateway_session(_config()) as url:
         port = int(url.rsplit(":", 1)[1])
         idle = [socket.create_connection(("127.0.0.1", port)) for _ in range(2)]
@@ -53,7 +53,7 @@ def test_silent_connections_release_their_slot_after_the_header_deadline(monkeyp
 
 
 def test_header_deadline_does_not_limit_a_slow_request_body(monkeypatch):
-    monkeypatch.setattr(server, "REQUEST_HEADER_TIMEOUT", 0.5)
+    monkeypatch.setattr(gateway_handler, "REQUEST_HEADER_TIMEOUT", 0.5)
     body = b'{"model": "m", "messages": [{"role": "user", "content": "hi"}]}'
     head = b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer t\r\nContent-Type: application/json\r\n"
     with gateway_session(_config()) as url:

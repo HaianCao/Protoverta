@@ -15,10 +15,10 @@ from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
 from protoverta import ConversionError, StreamTranscoder, convert_response
+from protoverta.gateway_handler import _RedirectBlocker
 from protoverta.server import (
     GatewayConfig,
     GatewayHTTPServer,
-    _RedirectBlocker,
     gateway_session,
     make_handler,
 )
