@@ -33,11 +33,22 @@ def _blank_assistant_message(item: dict[str, Any]) -> bool:
     )
 
 
+def _portable_effort(effort: Any) -> Any:
+    """Clamp a CLI-only effort level to the nearest one every protocol defines.
+
+    The user picks these inside the running CLI, where a rejected request
+    would only repeat until they guess the reason.
+    """
+    return {"minimal": "low", "xhigh": "high", "max": "high"}.get(effort, effort) if isinstance(effort, str) else effort
+
+
 def prepare_claude_request(body: dict[str, Any]) -> dict[str, Any]:
     """Opt-in text/function policy, never a silent thinking/feature downgrade.
 
     Cache hints and client telemetry are deliberately not forwarded across
     providers. Structural tool-result errors become explicitly labelled text.
+    Thinking blocks in resumed history are signed for the model that wrote them,
+    so they are left out, as in any other cross-model replay.
     The launcher must disable thinking and experimental features before sending.
     """
     result = copy.deepcopy(body)
@@ -77,10 +88,15 @@ def prepare_claude_request(body: dict[str, Any]) -> dict[str, Any]:
                     block.pop("is_error")
 
     content(result.get("system"))
-    for message in result.get("messages", []) if isinstance(result.get("messages"), list) else []:
-        strip_cache(message)
-        if isinstance(message, dict):
-            content(message.get("content"))
+    messages = result.get("messages")
+    if isinstance(messages, list):
+        result["messages"] = [message for message in map(_without_thinking, messages) if message is not None]
+        for message in result["messages"]:
+            strip_cache(message)
+            if isinstance(message, dict):
+                content(message.get("content"))
+    if isinstance(result.get("output_config"), dict) and "effort" in result["output_config"]:
+        result["output_config"]["effort"] = _portable_effort(result["output_config"]["effort"])
     for tool in result.get("tools", []) if isinstance(result.get("tools"), list) else []:
         strip_cache(tool)
         if isinstance(tool, dict):
@@ -90,12 +106,38 @@ def prepare_claude_request(body: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _without_thinking(message: Any) -> Any:
+    """The message minus its thinking blocks; None when nothing else was in it."""
+    if (
+        not isinstance(message, dict)
+        or message.get("role") != "assistant"
+        or not isinstance(message.get("content"), list)
+    ):
+        return message
+    kept = [
+        block
+        for block in message["content"]
+        if not (isinstance(block, dict) and block.get("type") in ("thinking", "redacted_thinking"))
+    ]
+    if len(kept) == len(message["content"]):
+        return message
+    return {**message, "content": kept} if kept else None
+
+
+def _opaque_reasoning(item: Any, public_reasoning: bool) -> bool:
+    """Reasoning state only its own provider can read, such as encrypted content."""
+    if not isinstance(item, dict) or item.get("type") != "reasoning":
+        return False
+    return not public_reasoning or item.get("encrypted_content") is not None or item.get("summary") not in (None, [])
+
+
 def prepare_codex_request(
     body: dict[str, Any],
     target: Protocol,
     *,
     default_max_output_tokens: int | None = None,
     messages_mid_system: bool = False,
+    public_reasoning: bool = False,
 ) -> dict[str, Any]:
     """Adapt Codex's stateless text/function subset under an opt-in policy.
 
@@ -105,6 +147,8 @@ def prepare_codex_request(
     remain errors in the strict converter.
     """
     result = copy.deepcopy(body)
+    if isinstance(result.get("input"), list):
+        result["input"] = [item for item in result["input"] if not _opaque_reasoning(item, public_reasoning)]
     if target == Protocol.CHAT and isinstance(result.get("input"), list):
         # Codex may replay a whitespace-only assistant placeholder between a
         # function call and its result. Chat cannot represent this ordering.
@@ -144,6 +188,8 @@ def prepare_codex_request(
         if reasoning.get("summary") not in (None, "none"):
             raise ConversionError("Codex gateway requires model_reasoning_summary='none'")
         reasoning.pop("summary", None)
+        if "effort" in reasoning:
+            reasoning["effort"] = _portable_effort(reasoning["effort"])
         if not reasoning:
             result.pop("reasoning")
     if result.get("text") == {"format": {"type": "text"}}:

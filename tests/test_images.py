@@ -117,7 +117,7 @@ def test_provider_file_ids_and_unknown_fields_are_not_dropped():
 
 
 @pytest.mark.parametrize("source", ["messages", "responses"])
-def test_image_tool_results_are_rejected_not_joined_as_empty_text(source):
+def test_image_tool_results_need_the_history_layout_to_reach_chat(source):
     if source == "responses":
         body = {
             "model": "m",
@@ -135,8 +135,12 @@ def test_image_tool_results_are_rejected_not_joined_as_empty_text(source):
                 {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c", "content": [image(source)]}]},
             ],
         }
-    with pytest.raises(ConversionError, match="cannot preserve image-bearing tool results"):
+    with pytest.raises(ConversionError, match="cannot preserve image-bearing"):
         convert_request(body, source, "chat")
+    messages = convert_request(body, source, "chat", arrange_history=True)["messages"]
+    assert [message["role"] for message in messages] == ["assistant", "tool", "user"]
+    assert "image" in messages[1]["content"]
+    assert messages[2]["content"][-1]["type"] == "image_url"
 
 
 @pytest.mark.parametrize("source", PROTOCOLS)

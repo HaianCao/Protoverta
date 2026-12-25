@@ -128,7 +128,7 @@ def test_messages_explicit_empty_object_is_preserved_without_inventing_arguments
 
 
 @pytest.mark.parametrize("target", ["chat", "responses"])
-@pytest.mark.parametrize("fragments", [[" "], ["{"], ["NaN"]])
+@pytest.mark.parametrize("fragments", [["{"], ["NaN"]])
 def test_invalid_messages_arguments_are_never_replaced_with_empty_object(target, fragments):
     with pytest.raises(StreamError, match="JSON"):
         StreamTranscoder("messages", target).feed(messages_wire(fragments))
@@ -145,10 +145,18 @@ def test_sse_text_after_tool_uses_same_strict_subset_as_json(target):
         "stop_reason": "tool_use",
         "usage": {"input_tokens": 2, "output_tokens": 1},
     }
-    with pytest.raises(ConversionError, match="text after a tool"):
-        convert_response(body, "messages", target)
-    with pytest.raises(StreamError, match="text after a tool"):
-        StreamTranscoder("messages", target).feed(messages_wire(["{}"], "after tool"))
+    raw = messages_wire(["{}"], "after tool")
+    if target == "chat":
+        with pytest.raises(ConversionError, match="text after a tool"):
+            convert_response(body, "messages", target)
+        with pytest.raises(StreamError, match="text after a tool"):
+            StreamTranscoder("messages", target).feed(raw)
+        return
+    pipe = StreamTranscoder("messages", target)
+    streamed = json.loads(SSEParser().feed(pipe.feed(raw) + pipe.finish())[-1].data)["response"]
+    for output in (convert_response(body, "messages", target)["output"], streamed["output"]):
+        assert [item["type"] for item in output] == ["function_call", "message"]
+        assert output[1]["content"][0]["text"] == "after tool"
 
 
 @pytest.mark.parametrize("target", ["chat", "responses"])
@@ -193,7 +201,7 @@ def test_chat_choice_index_requires_exact_integer_in_initial_and_usage_chunks(in
         decoder.feed(SSEEvent("message", json.dumps(body)))
 
 
-def test_chat_empty_argument_string_is_not_normalized_like_messages_input():
+def test_chat_empty_argument_string_means_no_parameters():
     decoder = StreamDecoder("chat")
     body = {
         "object": "chat.completion.chunk",
@@ -211,8 +219,9 @@ def test_chat_empty_argument_string_is_not_normalized_like_messages_input():
         ],
     }
     decoder.feed(SSEEvent("message", json.dumps(body)))
-    with pytest.raises(StreamError, match="valid JSON"):
-        decoder.feed(SSEEvent("message", "[DONE]"))
+    deltas = decoder.feed(SSEEvent("message", "[DONE]"))
+    assert [delta.kind for delta in deltas] == ["tool_delta", "tool_end", "finish"]
+    assert deltas[0].text == "{}"
 
 
 @pytest.mark.parametrize("value", [None, [], "", False, "missing"])

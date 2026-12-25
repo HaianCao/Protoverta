@@ -118,14 +118,14 @@ def test_malformed_format_discriminator_reports_conversion_error():
         convert_request({"model": "m", "input": "x", "text": {"format": {"type": []}}}, "responses", "chat")
 
 
-def test_chat_unknown_empty_delta_fields_are_not_silently_ignored():
+def test_chat_unknown_delta_fields_with_data_are_not_silently_ignored():
     event = SSEEvent(
         "message",
         json.dumps(
             {
                 "object": "chat.completion.chunk",
                 "model": "m",
-                "choices": [{"index": 0, "finish_reason": None, "delta": {"unknown_semantics": {}}}],
+                "choices": [{"index": 0, "finish_reason": None, "delta": {"unknown_semantics": {"payload": 1}}}],
             }
         ),
     )

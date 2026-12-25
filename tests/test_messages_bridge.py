@@ -80,7 +80,7 @@ def test_deferred_messages_streams_text_and_serializes_overlapping_tools(source,
             opened = None
 
 
-def test_messages_deferred_requires_real_final_usage_and_bounds_queue():
+def test_messages_deferred_reports_zero_without_provider_usage_and_bounds_queue():
     pipe = StreamTranscoder("chat", "messages", messages_usage_policy="deferred")
     wire = wire_for(
         "chat",
@@ -90,8 +90,9 @@ def test_messages_deferred_requires_real_final_usage_and_bounds_queue():
             Delta("finish", reason="stop"),
         ],
     )
-    with pytest.raises(StreamError, match="real input_tokens"):
-        pipe.feed(wire)
+    output = pipe.feed(wire) + pipe.finish()
+    final = next(json.loads(event.data) for event in SSEParser().feed(output) if event.event == "message_delta")
+    assert final["usage"] == {"output_tokens": 0}
     pipe = StreamTranscoder("chat", "messages", messages_usage_policy="deferred", max_pending_bytes=200)
     wire = wire_for(
         "chat",

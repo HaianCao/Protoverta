@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from .core import ConversionError, Protocol, _check_function_names
 from .json_wire import decode_json
 from .resources import StreamLimits
-from .sse import SSEParser, encode_sse
+from .sse import SSEEvent, SSEParser, encode_sse
 from .stream_encoder import StreamEncoder
 from .streaming import Delta, DeltaTransform, StreamDecoder, StreamError, UnsupportedReasoningError
 
 if TYPE_CHECKING:
-    from .sse import SSEEvent
     from .tool_policy import BoundToolPolicy
 
 
@@ -156,11 +155,14 @@ class StreamTranscoder:
         if self._closed:
             raise StreamError("stream already finished")
         self.limits.consume(chunk)
-        output = bytearray()
         try:
             events = self.parser.feed(chunk)
         except (UnicodeError, ValueError) as exc:
             raise StreamError(str(exc)) from exc
+        return self._translate(events)
+
+    def _translate(self, events: Iterable[SSEEvent]) -> bytes:
+        output = bytearray()
         for event in events:
             self.limits.observe(event)
             for decoded in self.decoder.feed(event):
@@ -209,10 +211,11 @@ class StreamTranscoder:
             self.parser.finish(strict=True)
         except ValueError as exc:
             raise StreamError(str(exc)) from exc
+        tail = self._translate([SSEEvent("message", "[DONE]")]) if self.decoder.only_done_missing else b""
         self.decoder.finish()
         self.encoder.finish()
         self._closed = True
-        return self._terminal
+        return tail + self._terminal
 
 
 class _LifecycleValidator:

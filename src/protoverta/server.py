@@ -447,6 +447,26 @@ def _classify_stream_failure(exc: BaseException, feature: str | None) -> tuple[s
     return "invalid_stream", "invalid_stream"
 
 
+def _half_close_and_drain(connection: socket.socket, *, limit: int) -> None:
+    """Finish a reply sent before the request was read, so close() does not reset.
+
+    Closing a socket with unread request bytes makes Windows send RST, which
+    can discard the reply the client has not read yet.
+    """
+    try:
+        connection.shutdown(socket.SHUT_WR)
+        deadline = time.monotonic() + 1
+        drained = 0
+        while drained < limit and (remaining := deadline - time.monotonic()) > 0:
+            connection.settimeout(remaining)
+            chunk = connection.recv(65536)
+            if not chunk:
+                break
+            drained += len(chunk)
+    except OSError:
+        pass
+
+
 class _RedirectBlocker(HTTPRedirectHandler):
     def redirect_request(self, request: Request, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
         return None
@@ -973,6 +993,7 @@ def make_handler(
 
         def do_POST(self) -> None:
             self._response_started = False
+            self._body_read = False
             try:
                 protocol = _PATHS.get(urlsplit(self.path).path)
             except ValueError:
@@ -990,6 +1011,9 @@ def make_handler(
                 self._internal_error(protocol or Protocol.CHAT)
             finally:
                 self._trace.emit(observer)
+                if self._response_started and not self._body_read:
+                    self.close_connection = True
+                    _half_close_and_drain(self.connection, limit=config.max_body_bytes)
 
         def _dispatch_post(self) -> None:
             try:
@@ -1088,7 +1112,9 @@ def make_handler(
             """Decode, adapt, convert and preflight; None once the client was answered."""
             stage: FailurePhase = "request"
             try:
-                payload = decode_json(self.rfile.read(length))
+                raw_body = self.rfile.read(length)
+                self._body_read = True
+                payload = decode_json(raw_body)
                 if not isinstance(payload, dict):
                     raise ConversionError("request body must be a JSON object")
                 response_request = copy.deepcopy(payload)
@@ -1203,6 +1229,7 @@ def make_handler(
                             config.upstream_protocol,
                             default_max_output_tokens=config.default_max_output_tokens,
                             messages_mid_system=mid_system,
+                            public_reasoning=config.public_reasoning,
                         )
                         # Report the output cap actually introduced by this
                         # gateway profile, without inventing a provider default.
@@ -1234,6 +1261,7 @@ def make_handler(
                         public_reasoning=config.public_reasoning,
                         text_logprobs=text_logprobs,
                         responses_penalties=penalty_contract,
+                        arrange_history=config.client_profile != "strict",
                     )
                     if protocol == Protocol.RESPONSES:
                         from .formats import decode_output_format
@@ -1567,6 +1595,7 @@ def make_handler(
                             text_logprobs=text_logprobs,
                             max_top_logprobs=outbound.get("top_logprobs") if text_logprobs else None,
                             omit_reasoning=config.reasoning_output == "omit",
+                            messages_usage_policy=config.messages_usage_policy,
                         )
                         if tool_policy is not None:
                             tool_policy.check_result(result, protocol)
@@ -1789,23 +1818,10 @@ class GatewayHTTPServer(ThreadingHTTPServer):
             raise
 
     def _reject_over_capacity(self, request: socket.socket) -> None:
-        """Send 503, half-close, then drain briefly so close() does not reset.
-
-        Closing a socket with unread request bytes makes Windows send RST,
-        which can discard the reply the client has not read yet.
-        """
         try:
             request.settimeout(1)
             request.sendall(_CAPACITY_RESPONSE)
-            request.shutdown(socket.SHUT_WR)
-            deadline = time.monotonic() + 1
-            drained = 0
-            while drained < 65536 and (remaining := deadline - time.monotonic()) > 0:
-                request.settimeout(remaining)
-                chunk = request.recv(4096)
-                if not chunk:
-                    break
-                drained += len(chunk)
+            _half_close_and_drain(request, limit=65536)
         except OSError:
             pass
         finally:

@@ -16,6 +16,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, TypedDict
 
+from .chat_compat import call_arguments, drop_empty_fields, finish_reason
 from .custom_tools import custom_definition, encode_custom
 from .documents import PDF, decode_pdf
 from .errors import ConversionError, UnsupportedFeatureError
@@ -119,12 +120,13 @@ class Result:
 
 
 def _reported_service_tier(value: Any) -> str | None:
-    """Bounded common Chat/Responses observation, never a request default."""
-    if value is None:
-        return None
-    if not isinstance(value, str) or value not in {"auto", "default", "flex", "scale", "priority", "fast"}:
-        raise ConversionError("upstream service_tier is not supported by the portable contract")
-    return value
+    """The provider's tier when both Chat and Responses define it.
+
+    A provider-specific label (``on_demand``, ``standard``) has no portable
+    meaning; it is not reported, and never invalidates the answer it came with.
+    """
+    portable = {"auto", "default", "flex", "scale", "priority", "fast"}
+    return value if isinstance(value, str) and value in portable else None
 
 
 class Usage(TypedDict):
@@ -162,10 +164,12 @@ def _decode_usage(usage: dict[str, Any], source: Protocol) -> Usage:
     reasoning = _optional_nonnegative_int(output_details.get("reasoning_tokens"), "reasoning tokens")
     if source == Protocol.MESSAGES and inputs is not None:
         inputs += (read or 0) + (creation or 0)
+    # Providers disagree on whether totals include these subtotals (xAI counts
+    # reasoning separately). A contradictory subtotal is unknown, not zero.
     if inputs is not None and (read or 0) + (creation or 0) > inputs:
-        raise ConversionError("cached input tokens exceed total input tokens")
+        read = creation = None
     if outputs is not None and (reasoning or 0) > outputs:
-        raise ConversionError("reasoning tokens exceed total output tokens")
+        reasoning = None
     return {
         "input_tokens": inputs,
         "output_tokens": outputs,
@@ -334,16 +338,6 @@ def _only(obj: dict[str, Any], allowed: set[str], label: str) -> None:
         raise ConversionError(f"{label}: unsupported fields: {', '.join(sorted(extras))}")
 
 
-# Legacy/optional Chat output fields some OpenAI-compatible servers always
-# emit. An explicit null carries no data, so it is equivalent to omission;
-# any non-null value is still rejected by the strict field checks.
-CHAT_NULLABLE_OUTPUT_FIELDS = frozenset({"function_call", "audio"})
-
-
-def _drop_null_legacy(message: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in message.items() if not (key in CHAT_NULLABLE_OUTPUT_FIELDS and value is None)}
-
-
 def _arguments(value: Any, label: str) -> str:
     raw = _string(value, label)
     try:
@@ -421,7 +415,7 @@ def _chat_call(call: dict[str, Any], index: int) -> Part:
     fn = _object(call.get(kind), "tool_call body")
     arg = "input" if kind == "custom" else "arguments"
     _only(fn, {"name", arg}, "tool_call body")
-    raw = _string(fn.get(arg), arg) if kind == "custom" else _arguments(fn.get(arg), arg)
+    raw = _string(fn.get(arg), arg) if kind == "custom" else _arguments(call_arguments(fn.get(arg)), arg)
     return Part(
         "tool_call",
         call_id=_string(call.get("id"), "call.id"),
@@ -604,12 +598,9 @@ def _message_parts(content: Any, label: str) -> list[Part]:
             rich = None
             if not isinstance(result, str):
                 text_blocks = _message_parts(result, "tool_result.content")
-                if any(part.kind == "document" for part in text_blocks):
-                    raise ConversionError("PDF tool results have no portable equivalent")
-                if any(part.kind not in {"text", "image"} for part in text_blocks):
-                    raise ConversionError("tool results support text/image content only")
-                if any(part.kind in {"text", "image"} for part in text_blocks):
-                    rich = text_blocks
+                if any(part.kind not in {"text", "image", "document"} for part in text_blocks):
+                    raise ConversionError("tool results support text, image and PDF content only")
+                rich = text_blocks or None
                 result = "".join(part.text for part in text_blocks)
             parts.append(
                 Part(
@@ -814,10 +805,6 @@ def _decode_responses(body: dict[str, Any], *, public_reasoning: bool = False) -
                 output = item.get("output")
                 if isinstance(output, list):
                     output_parts = _response_content(output, "function_call_output.output")
-                    if any(part.kind == "document" for part in output_parts):
-                        raise ConversionError("PDF tool results have no portable equivalent")
-                    if any(part.kind not in {"text", "image"} for part in output_parts):
-                        raise ConversionError("tool results support text/image content only")
                     joined = "".join(part.text for part in output_parts)
                     turns.append(
                         Turn(
@@ -944,9 +931,11 @@ def _check_turns(request: Request, target: Protocol, *, messages_mid_system: boo
             if (
                 part.result_parts is not None
                 and target == Protocol.CHAT
-                and any(item.kind == "image" for item in part.result_parts)
+                and any(item.kind in {"image", "document"} for item in part.result_parts)
             ):
-                raise ConversionError("Chat cannot preserve image-bearing tool results without relocating their role")
+                raise ConversionError(
+                    "Chat cannot preserve image-bearing or PDF tool results without relocating their role"
+                )
             if part.kind == "reasoning_text":
                 if target == Protocol.MESSAGES or turn.role != "assistant" or seen_ordinary:
                     raise ConversionError(
@@ -955,10 +944,11 @@ def _check_turns(request: Request, target: Protocol, *, messages_mid_system: boo
             else:
                 seen_ordinary = True
         if any(part.kind in {"image", "document"} for part in turn.parts) and (
-            turn.role != "user" or any(part.kind not in {"text", "image", "document"} for part in turn.parts)
+            turn.role != "user"
+            or any(part.kind not in {"text", "image", "document", "tool_result"} for part in turn.parts)
         ):
-            raise ConversionError("portable images require an ordinary user text/image message")
-        if target in {Protocol.CHAT, Protocol.RESPONSES}:
+            raise ConversionError("portable images require a user message")
+        if target == Protocol.CHAT:
             seen_tool_call = False
             for part in turn.parts:
                 if part.kind == "tool_call":
@@ -1009,17 +999,19 @@ def _check_mid_system_placement(turns: list[Turn]) -> None:
                 pending.discard(part.call_id)
 
 
+def _encode_part(part: Part, target: Protocol, *, text_type: str = "text") -> dict[str, Any]:
+    """One text, image or PDF part as a content block of ``target``."""
+    if part.kind == "image":
+        return part.image_value.encode(target.value)
+    if part.kind == "document":
+        return part.document_value.encode(target.value)
+    return {"type": text_type, "text": part.text}
+
+
 def _flush_chat_user_parts(messages: list[dict[str, Any]], role: str, parts: list[Part]) -> None:
     if parts:
         if any(p.kind in {"image", "document"} for p in parts):
-            content: Any = [
-                p.image_value.encode("chat")
-                if p.kind == "image"
-                else p.document_value.encode("chat")
-                if p.kind == "document"
-                else {"type": "text", "text": p.text}
-                for p in parts
-            ]
+            content: Any = [_encode_part(p, Protocol.CHAT) for p in parts]
         else:
             content = "".join(p.text for p in parts)
         messages.append({"role": role, "content": content})
@@ -1046,14 +1038,7 @@ def _encode_chat(req: Request) -> dict[str, Any]:
         else:
             msg: dict[str, Any] = {"role": turn.role, "content": text if text or not calls else None}
             if any(p.kind in {"image", "document"} for p in turn.parts):
-                msg["content"] = [
-                    p.image_value.encode("chat")
-                    if p.kind == "image"
-                    else p.document_value.encode("chat")
-                    if p.kind == "document"
-                    else {"type": "text", "text": p.text}
-                    for p in turn.parts
-                ]
+                msg["content"] = [_encode_part(p, Protocol.CHAT) for p in turn.parts]
             if calls:
                 msg["tool_calls"] = [_encode_chat_call(p) for p in calls]
             reasoning = [p.text for p in turn.parts if p.kind == "reasoning_text"]
@@ -1117,22 +1102,13 @@ def _encode_messages(req: Request) -> dict[str, Any]:
             continue
         blocks: list[dict[str, Any]] = []
         for p in turn.parts:
-            if p.kind == "text":
-                blocks.append({"type": "text", "text": p.text})
-            elif p.kind == "image":
-                blocks.append(p.image_value.encode("messages"))
-            elif p.kind == "document":
-                blocks.append(p.document_value.encode("messages"))
+            if p.kind in {"text", "image", "document"}:
+                blocks.append(_encode_part(p, Protocol.MESSAGES))
             elif p.kind == "tool_call":
                 blocks.append({"type": "tool_use", "id": p.call_id, "name": p.name, "input": json.loads(p.arguments)})
             elif p.kind == "tool_result":
                 content = (
-                    [
-                        part.image_value.encode("messages")
-                        if part.kind == "image"
-                        else {"type": "text", "text": part.text}
-                        for part in p.result_parts
-                    ]
+                    [_encode_part(part, Protocol.MESSAGES) for part in p.result_parts]
                     if p.result_parts is not None
                     else p.text
                 )
@@ -1177,16 +1153,10 @@ def _encode_messages(req: Request) -> dict[str, Any]:
 
 def _flush_response_text(inputs: list[dict[str, Any]], role: str, parts: list[Part]) -> None:
     if parts:
+        text_type = "output_text" if role == "assistant" else "input_text"
         item: dict[str, Any] = {
             "role": role,
-            "content": [
-                p.image_value.encode("responses")
-                if p.kind == "image"
-                else p.document_value.encode("responses")
-                if p.kind == "document"
-                else {"type": "output_text" if role == "assistant" else "input_text", "text": p.text}
-                for p in parts
-            ],
+            "content": [_encode_part(p, Protocol.RESPONSES, text_type=text_type) for p in parts],
         }
         if role == "assistant":
             item.update({"type": "message", "id": "msg_" + secrets.token_hex(12), "status": "completed"})
@@ -1209,12 +1179,7 @@ def _encode_responses(req: Request) -> dict[str, Any]:
             elif p.kind == "tool_result":
                 _flush_response_text(inputs, turn.role, text_parts)
                 content = (
-                    [
-                        part.image_value.encode("responses")
-                        if part.kind == "image"
-                        else {"type": "input_text", "text": part.text}
-                        for part in p.result_parts
-                    ]
+                    [_encode_part(part, Protocol.RESPONSES, text_type="input_text") for part in p.result_parts]
                     if p.result_parts is not None
                     else p.text
                 )
@@ -1269,8 +1234,13 @@ def convert_request(
     public_reasoning: bool = False,
     text_logprobs: bool = False,
     responses_penalties: bool = False,
+    arrange_history: bool = False,
 ) -> dict[str, Any]:
-    """Convert JSON input, including stream requests; reject unsupported semantics."""
+    """Convert JSON input, including stream requests; reject unsupported semantics.
+
+    ``arrange_history`` lets a Chat target reorder turns it cannot hold as
+    written (see :mod:`protoverta.chat_layout`) instead of rejecting them.
+    """
     source, target = Protocol(source), Protocol(target)
     if type(responses_penalties) is not bool:
         raise TypeError("responses_penalties must be a boolean")
@@ -1330,6 +1300,10 @@ def convert_request(
         else None
     )
     request.output_format = decode_output_format(body, source)
+    if arrange_history and target == Protocol.CHAT:
+        from .chat_layout import arrange_for_chat
+
+        request.turns = arrange_for_chat(request.turns)
     _check_turns(request, target, messages_mid_system=messages_mid_system)
     output = CODECS[target].encode_request(request)
     if responses_penalties:
@@ -1438,7 +1412,7 @@ def _decode_chat_result(body: dict[str, Any], *, public_reasoning: bool = False,
     choice = _object(choices[0], "choice")
     if choice.get("logprobs") and not text_logprobs:
         raise ConversionError("Chat logprobs cannot be preserved")
-    msg = _drop_null_legacy(_object(choice.get("message"), "message"))
+    msg = drop_empty_fields(_object(choice.get("message"), "message"))
     _only(
         msg,
         {
@@ -1487,12 +1461,15 @@ def _decode_chat_result(body: dict[str, Any], *, public_reasoning: bool = False,
         call = _object(call, "tool_call")
         parts.append(_chat_call(call, index))
     usage = _object(body.get("usage") or {}, "usage")
-    reason = choice.get("finish_reason")
+    has_calls = any(p.kind == "tool_call" for p in parts)
+    reason = finish_reason(
+        choice.get("finish_reason"), has_calls=has_calls, has_output=any(p.kind == "text" and p.text for p in parts)
+    )
     if reason == "content_filter":
         raise UnsupportedFeatureError("content_filter")
     if reason not in ("stop", "tool_calls", "length"):
         raise ConversionError(f"unsupported Chat finish_reason: {reason}")
-    if reason != "length" and (reason == "tool_calls") != any(p.kind == "tool_call" for p in parts):
+    if reason != "length" and (reason == "tool_calls") != has_calls:
         raise ConversionError("Chat tool_calls finish reason does not match output")
     return Result(
         _string(body.get("model"), "model"),
@@ -1554,7 +1531,7 @@ def _decode_responses_result(
                     "tool_call",
                     call_id=_string(item.get("call_id"), "call_id"),
                     name=_string(item.get("name"), "name"),
-                    arguments=_arguments(item.get("arguments"), "arguments"),
+                    arguments=_arguments(call_arguments(item.get("arguments")), "arguments"),
                 )
             )
         elif item.get("type") == "custom_tool_call":
@@ -1684,8 +1661,8 @@ def _encode_messages_result(result: Result, content: _ResultContent) -> dict[str
 
 
 def _encode_responses_result(result: Result, content: _ResultContent) -> dict[str, Any]:
-    text, reasoning, calls, probabilities = content.text, content.reasoning, content.calls, content.probabilities
     output: list[dict[str, Any]] = []
+    reasoning = content.reasoning
     if reasoning:
         output.append(
             reasoning_item(
@@ -1694,24 +1671,30 @@ def _encode_responses_result(result: Result, content: _ResultContent) -> dict[st
                 status="incomplete" if result.finish_reason == "length" else "completed",
             )
         )
-    if text:
-        output.append(
-            {
-                "id": "msg_" + secrets.token_hex(12),
-                "type": "message",
-                "role": "assistant",
-                "status": "incomplete" if result.finish_reason == "length" else "completed",
-                "content": [{"type": "output_text", "text": text, "annotations": [], "logprobs": probabilities}],
-            }
-        )
-    output.extend(
-        {
-            "id": ("ct_" if p.tool_type == "custom" else "fc_") + secrets.token_hex(12),
-            **_encode_response_call(p),
-            "status": "completed",
-        }
-        for p in calls
-    )
+    message: dict[str, Any] | None = None
+    for part in result.parts:
+        if part.kind == "text" and part.text:
+            if message is None:
+                message = {
+                    "id": "msg_" + secrets.token_hex(12),
+                    "type": "message",
+                    "role": "assistant",
+                    "status": "incomplete" if result.finish_reason == "length" else "completed",
+                    "content": [{"type": "output_text", "text": "", "annotations": [], "logprobs": []}],
+                }
+                output.append(message)
+            block = message["content"][0]
+            block["text"] += part.text
+            block["logprobs"].extend(part.logprobs or [])
+        elif part.kind == "tool_call":
+            message = None  # Later text is a separate item, after this call.
+            output.append(
+                {
+                    "id": ("ct_" if part.tool_type == "custom" else "fc_") + secrets.token_hex(12),
+                    **_encode_response_call(part),
+                    "status": "completed",
+                }
+            )
     out = {
         "id": "resp_" + secrets.token_hex(12),
         "created_at": int(time.time()),
@@ -1795,7 +1778,7 @@ CODECS: Mapping[Protocol, Codec] = MappingProxyType(
             result_logprobs=True,
             custom_tools=True,
             unsigned_reasoning=True,
-            text_after_tool_call=False,
+            text_after_tool_call=True,
         ),
     }
 )
@@ -1811,11 +1794,14 @@ def convert_response(
     text_logprobs: bool = False,
     max_top_logprobs: int | None = None,
     omit_reasoning: bool = False,
+    messages_usage_policy: str = "strict",
 ) -> dict[str, Any]:
     """Convert a completed text/function response without inventing usage.
 
     ``omit_reasoning`` is an explicit policy that drops upstream reasoning the
     target route cannot represent instead of rejecting the response.
+    ``messages_usage_policy="deferred"`` reports zero tokens, as deferred streams
+    do, when a provider sends no usage; Messages clients require the fields.
     """
     source, target = Protocol(source), Protocol(target)
     if type(text_logprobs) is not bool:
@@ -1841,6 +1827,9 @@ def convert_response(
         text_logprobs=text_logprobs,
         omit_reasoning=omit_reasoning,
     )
+    if messages_usage_policy == "deferred" and target == Protocol.MESSAGES:
+        result.input_tokens = result.input_tokens or 0
+        result.output_tokens = result.output_tokens or 0
     if text_logprobs:
         from .logprobs import records
 

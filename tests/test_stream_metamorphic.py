@@ -50,7 +50,13 @@ def test_random_byte_partition_and_roundtrip_keep_text_tools_ids_usage(source, t
 def test_truncated_stream_does_not_emit_target_success_marker(source, target):
     events = SSEParser().feed(source_wire(source))
     # Remove the upstream terminal marker, retaining valid preceding events.
-    raw = b"".join(encode_sse(item.event, item.data) for item in events[:-1])
+    # Chat finishes with finish_reason; a server may omit the [DONE] after it.
+    end = (
+        next(i for i, item in enumerate(events) if '"finish_reason":"' in item.data.replace(" ", ""))
+        if (source == "chat")
+        else -1
+    )
+    raw = b"".join(encode_sse(item.event, item.data) for item in events[:end])
     pipe = StreamTranscoder(source, target, messages_usage_policy="deferred")
     output = pipe.feed(raw)
     assert b"response.completed" not in output and b"message_stop" not in output and b"[DONE]" not in output

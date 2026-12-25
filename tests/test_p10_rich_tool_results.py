@@ -185,9 +185,9 @@ def test_image_tool_results_preserved_messages_responses_and_rejected_on_chat():
     back_to_msg = convert_request(to_resp, Protocol.RESPONSES, Protocol.MESSAGES)
     assert back_to_msg["messages"][1]["content"][0]["content"][1]["type"] == "image"
 
-    with pytest.raises(ConversionError, match="Chat cannot preserve image-bearing tool results"):
+    with pytest.raises(ConversionError, match="Chat cannot preserve image-bearing"):
         convert_request(msg_with_img, Protocol.MESSAGES, Protocol.CHAT)
-    with pytest.raises(ConversionError, match="Chat cannot preserve image-bearing tool results"):
+    with pytest.raises(ConversionError, match="Chat cannot preserve image-bearing"):
         convert_request(to_resp, Protocol.RESPONSES, Protocol.CHAT)
 
     chat_with_img_tool = {
@@ -212,7 +212,7 @@ def test_image_tool_results_preserved_messages_responses_and_rejected_on_chat():
 
 
 @pytest.mark.parametrize("source,target", SIX_DIRECTIONS)
-def test_pdf_and_resource_link_tool_results_rejected_across_all_six_directions(source, target):
+def test_pdf_and_resource_link_tool_results_across_all_six_directions(source, target):
     pdf_requests = {
         Protocol.CHAT: {
             "model": "m",
@@ -265,8 +265,11 @@ def test_pdf_and_resource_link_tool_results_rejected_across_all_six_directions(s
             ],
         },
     }
-    with pytest.raises(ConversionError, match="(PDF tool results|Chat tool results support text content only)"):
-        convert_request(pdf_requests[source], source, target)
+    if Protocol.CHAT in (source, target):
+        with pytest.raises(ConversionError, match="(PDF tool results|Chat tool results support text content only)"):
+            convert_request(pdf_requests[source], source, target)
+    else:
+        assert PDF_B64 in json.dumps(convert_request(pdf_requests[source], source, target))
 
     resource_link_requests = {
         Protocol.CHAT: {
@@ -389,7 +392,7 @@ def test_mixed_user_text_multiple_and_reordered_parallel_tool_results(source, ta
 
 
 def test_text_after_tool_call_consistency_across_request_response_and_sse():
-    # 1. Request history: Messages allows text after tool_use, but Chat/Responses reject non-empty text after tool_call
+    # 1. Request history: Messages and Responses are ordered; Chat cannot hold text after a tool call
     msg_req = {
         "model": "m",
         "max_tokens": 64,
@@ -404,9 +407,10 @@ def test_text_after_tool_call_consistency_across_request_response_and_sse():
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c1", "content": "ok"}]},
         ],
     }
-    for target in (Protocol.CHAT, Protocol.RESPONSES):
-        with pytest.raises(ConversionError, match="text after a tool call cannot be preserved"):
-            convert_request(msg_req, Protocol.MESSAGES, target)
+    with pytest.raises(ConversionError, match="text after a tool call cannot be preserved"):
+        convert_request(msg_req, Protocol.MESSAGES, Protocol.CHAT)
+    ordered = convert_request(msg_req, Protocol.MESSAGES, Protocol.RESPONSES)["input"]
+    assert [item.get("type", "message") for item in ordered] == ["function_call", "message", "function_call_output"]
 
     # Codex blank placeholder after function_call is stripped only under prepare_codex_request targeting Chat
     codex_placeholder_req = {
@@ -428,7 +432,7 @@ def test_text_after_tool_call_consistency_across_request_response_and_sse():
     prepared_codex = prepare_codex_request(codex_placeholder_req, Protocol.CHAT)
     assert convert_request(prepared_codex, Protocol.RESPONSES, Protocol.CHAT)["messages"][1]["content"] == "ok"
 
-    # 2. Completed JSON response: Messages response with text after tool_use rejects when targeting Chat/Responses
+    # 2. Completed JSON response: text after tool_use rejects only when targeting Chat
     msg_resp = {
         "model": "m",
         "role": "assistant",
@@ -439,11 +443,12 @@ def test_text_after_tool_call_consistency_across_request_response_and_sse():
         "stop_reason": "tool_use",
         "usage": {"input_tokens": 5, "output_tokens": 5},
     }
-    for target in (Protocol.CHAT, Protocol.RESPONSES):
-        with pytest.raises(ConversionError, match="text after a tool call cannot be preserved"):
-            convert_response(msg_resp, Protocol.MESSAGES, target)
+    with pytest.raises(ConversionError, match="text after a tool call cannot be preserved"):
+        convert_response(msg_resp, Protocol.MESSAGES, Protocol.CHAT)
+    output = convert_response(msg_resp, Protocol.MESSAGES, Protocol.RESPONSES)["output"]
+    assert [item["type"] for item in output] == ["function_call", "message"]
 
-    # 3. SSE stream: Messages stream with text block after tool_use block rejects when targeting Chat/Responses
+    # 3. SSE stream: a text block after a tool_use block rejects only when targeting Chat
     sse_chunks = (
         encode_sse(
             "message_start",
@@ -489,10 +494,11 @@ def test_text_after_tool_call_consistency_across_request_response_and_sse():
             json.dumps({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "after"}}),
         )
     )
-    for target in (Protocol.CHAT, Protocol.RESPONSES):
-        transcoder = StreamTranscoder(Protocol.MESSAGES, target)
-        with pytest.raises(StreamError, match="text after a tool call cannot be preserved"):
-            transcoder.feed(sse_chunks)
+    with pytest.raises(StreamError, match="text after a tool call cannot be preserved"):
+        StreamTranscoder(Protocol.MESSAGES, Protocol.CHAT).feed(sse_chunks)
+    assert b'"delta":"after"' in StreamTranscoder(Protocol.MESSAGES, Protocol.RESPONSES).feed(sse_chunks).replace(
+        b" ", b""
+    )
 
 
 def test_tool_result_and_argument_size_limits_enforced_without_calling_upstream():

@@ -61,15 +61,14 @@ def tool_stream(*, usage=False):
 
 
 @pytest.mark.parametrize("target", ["responses", "messages"])
-def test_missing_usage_tool_failure_is_in_encoder_without_decoder_exception(diagnostics_module, target):
+def test_missing_usage_is_visible_but_not_a_failure(diagnostics_module, target):
     diagnostic = diagnostics_module.StreamDiagnostics()
     with diagnostic.capture(observe_transport=False):
         pipe = StreamTranscoder("chat", target, messages_usage_policy="deferred")
-        with pytest.raises(StreamError, match="requires.*token"):
-            pipe.feed(tool_stream())
+        pipe.feed(tool_stream())
+        pipe.finish()
     report = diagnostic.snapshot()
-    assert report["failures"][0] == {"stage": "encoder", "operation": "feed", "category": "invalid_stream"}
-    assert not any(item["stage"] == "decoder" for item in report["failures"])
+    assert report["failures"] == []
     assert report["last_delta"] == {"kind": "finish", "input_tokens_present": False, "output_tokens_present": False}
     assert report["states"]["decoder"]["ended"] is True
     assert "private" not in json.dumps(report)

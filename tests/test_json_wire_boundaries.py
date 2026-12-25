@@ -10,13 +10,13 @@ from urllib.request import Request, urlopen
 import pytest
 from wire_cases import source_wire
 
-from protoverta.certification import check_route, evidence_report
+from protoverta.certification import check_route
 from protoverta.core import ConversionError, convert_request, convert_response
 from protoverta.json_wire import decode_json, encode_json
 from protoverta.server import GatewayConfig, make_handler
 from protoverta.sse import SSEParser, encode_sse
 from protoverta.stream_encoder import StreamEncoder
-from protoverta.streaming import Delta, StreamDecoder, StreamError
+from protoverta.streaming import Delta, StreamDecoder
 
 PROTOCOLS = ("chat", "messages", "responses")
 PATHS = {"chat": "/v1/chat/completions", "messages": "/v1/messages", "responses": "/v1/responses"}
@@ -140,7 +140,7 @@ def test_library_rejects_invalid_schema_values_in_requests_and_responses(source,
 
 
 @pytest.mark.parametrize("source", ["chat", "messages"])
-def test_doctor_does_not_certify_inconsistent_stream_tool_finish(source):
+def test_tool_call_decides_the_finish_reason_when_the_provider_disagrees(source):
     encoder = StreamEncoder(source)
     deltas = [
         Delta("start", model="m", input_tokens=1, output_tokens=0),
@@ -154,16 +154,14 @@ def test_doctor_does_not_certify_inconsistent_stream_tool_finish(source):
         raw = raw.replace(b'"finish_reason":"tool_calls"', b'"finish_reason":"stop"')
     else:
         raw = raw.replace(b'"stop_reason":"tool_use"', b'"stop_reason":"end_turn"')
-    parser, decoder = SSEParser(), StreamDecoder(source)
-    with pytest.raises(StreamError, match="finish reason"):
-        for event in parser.feed(raw):
-            decoder.feed(event)
+    decoder = StreamDecoder(source)
+    final = [delta for event in SSEParser().feed(raw) for delta in decoder.feed(event)][-1]
+    assert (final.kind, final.reason) == ("finish", "tool_calls")
     config = GatewayConfig(source, "https://example.invalid/v1", "fixture", "local")
     report = check_route(
         config, "m", source, cases=("streaming_tools",), upstream_open=lambda req, timeout: io.BytesIO(raw)
     )
-    assert not report[0]["passed"]
-    assert evidence_report(config, "m", source, report, verified_with="synthetic")["routes"] == []
+    assert report[0]["passed"]
 
 
 @pytest.mark.parametrize("source", PROTOCOLS)

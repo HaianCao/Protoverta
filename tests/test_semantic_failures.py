@@ -69,7 +69,7 @@ def test_known_unrepresentable_output_is_not_malformed_json(source, body, featur
         assert "private-" not in str(caught.value)
 
 
-@pytest.mark.parametrize("value", [1, {}, [], True])
+@pytest.mark.parametrize("value", [1, {"text": "no"}, ["no"], True])
 def test_malformed_refusal_is_not_treated_as_supported_wire_semantics(value):
     with pytest.raises(ConversionError) as caught:
         convert_response(chat_refusal(value), "chat", "responses")

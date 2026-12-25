@@ -274,10 +274,10 @@ def test_responses_preserves_tool_result_before_user_text():
     assert [item.get("type", "message") for item in items] == ["function_call", "function_call_output", "message"]
 
 
-def test_mismatched_tool_finish_rejected():
+def test_tool_finish_without_any_output_is_rejected():
     body = {
         "model": "m",
-        "choices": [{"message": {"role": "assistant", "content": "done"}, "finish_reason": "tool_calls"}],
+        "choices": [{"message": {"role": "assistant", "content": ""}, "finish_reason": "tool_calls"}],
     }
     with pytest.raises(ConversionError, match="does not match"):
         convert_response(body, "chat", "responses")

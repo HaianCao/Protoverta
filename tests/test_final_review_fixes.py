@@ -8,7 +8,7 @@ from test_json_wire_boundaries import RESULT, encode_json, listener, request
 from protoverta.core import ConversionError, convert_request, convert_response
 from protoverta.sse import SSEEvent, SSEParser, encode_sse
 from protoverta.stream_pipe import StreamTranscoder, StreamValidator
-from protoverta.streaming import StreamDecoder, StreamError
+from protoverta.streaming import StreamDecoder
 
 PROTOCOLS = ("chat", "messages", "responses")
 BASE = {"model": "m", "max_tokens": 20, "messages": [{"role": "user", "content": "synthetic"}]}
@@ -92,22 +92,26 @@ def test_measured_usage_in_finishing_choice_survives_every_target(target, reason
 
 
 @pytest.mark.parametrize("repeated_choice", [False, True])
-@pytest.mark.parametrize("counts", [(3, 2), (4, 3)])
-def test_duplicate_or_conflicting_usage_after_same_chunk_measurement_is_rejected(repeated_choice, counts):
+def test_last_of_several_usage_reports_wins(repeated_choice):
     decoder = StreamDecoder("chat")
     decoder.feed(SSEEvent("message", json.dumps(finish_chunk())))
     body = finish_chunk()
     body["choices"] = [{"index": 0, "delta": {}, "finish_reason": "stop"}] if repeated_choice else []
-    body["usage"] = {"prompt_tokens": counts[0], "completion_tokens": counts[1]}
-    with pytest.raises(StreamError, match="after|duplicated|order"):
-        decoder.feed(SSEEvent("message", json.dumps(body)))
+    body["usage"] = {"prompt_tokens": 4, "completion_tokens": 3}
+    decoder.feed(SSEEvent("message", json.dumps(body)))
+    final = decoder.feed(SSEEvent("message", "[DONE]"))[-1]
+    assert (final.input_tokens, final.output_tokens) == (4, 3)
 
 
-def test_nonterminal_nonnull_usage_is_explicitly_rejected():
+def test_cumulative_usage_before_the_finish_is_replaced_by_the_total():
     body = finish_chunk()
     body["choices"][0]["finish_reason"] = None
-    with pytest.raises(StreamError, match="usage requires"):
-        StreamDecoder("chat").feed(SSEEvent("message", json.dumps(body)))
+    body["usage"] = {"prompt_tokens": 3, "completion_tokens": 1}
+    decoder = StreamDecoder("chat")
+    decoder.feed(SSEEvent("message", json.dumps(body)))
+    decoder.feed(SSEEvent("message", json.dumps(finish_chunk())))
+    final = decoder.feed(SSEEvent("message", "[DONE]"))[-1]
+    assert (final.input_tokens, final.output_tokens) == (3, 2)
 
 
 def test_null_usage_placeholder_does_not_prevent_final_measurements():

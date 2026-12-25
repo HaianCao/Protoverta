@@ -70,8 +70,6 @@ def corrupt(protocol, case):
             first["choices"][0]["delta"]["future_payload"] = "must-not-disappear"
         elif case == "unknown_stop":
             values[1][1]["choices"][0]["finish_reason"] = "future_reason"
-        elif case == "duplicate_finish":
-            values.insert(2, copy.deepcopy(values[1]))
         elif case == "incomplete_tool":
             del first["choices"][0]["delta"]["tool_calls"][0]["id"]
     return values
@@ -104,7 +102,6 @@ CASES = {
         "tool_type",
         "unknown_delta",
         "unknown_stop",
-        "duplicate_finish",
         "incomplete_tool",
     ],
 }

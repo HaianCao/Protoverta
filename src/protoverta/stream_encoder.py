@@ -134,10 +134,11 @@ class StreamEncoder:
         if delta.kind == "text":
             if delta.text is None:
                 raise StreamError("text delta has no text")
-            if self.saw_tool and self.protocol in {Protocol.CHAT, Protocol.RESPONSES}:
+            if self.saw_tool and self.protocol != Protocol.MESSAGES:
                 if delta.text == "" and not delta.logprobs:
                     return []  # An empty delta carries no post-tool content.
-                raise StreamError("text after a tool call cannot be preserved in this target response")
+                if self.protocol == Protocol.CHAT or self.text_logprobs:
+                    raise StreamError("text after a tool call cannot be preserved in this target response")
             return self._text(delta)
         if delta.kind == "tool_start":
             if delta.tool_type not in ("function", "custom", "tool_search"):
@@ -549,7 +550,8 @@ class StreamEncoder:
 
     def _tool_end(self, delta: Delta) -> list[SSEEvent]:
         tool = self.tools[delta.position]
-        if tool["tool_type"] != "custom":
+        truncated = delta.reason == "length"
+        if tool["tool_type"] != "custom" and not (truncated and tool["tool_type"] == "function"):
             try:
                 _arguments(tool["arguments"], "tool arguments")
             except ConversionError as exc:
@@ -577,7 +579,7 @@ class StreamEncoder:
             ]
         custom = tool["tool_type"] == "custom"
         arg = "input" if custom else "arguments"
-        item.update(status="completed", **{arg: tool["arguments"]})
+        item.update(status="incomplete" if truncated else "completed", **{arg: tool["arguments"]})
         return [
             self._response_event(
                 "response.custom_tool_call_input.done" if custom else "response.function_call_arguments.done",
@@ -593,18 +595,17 @@ class StreamEncoder:
 
         try:
             align(self.probabilities, self.probability_text, required=self.text_logprobs)
-            self.service_tier = _reported_service_tier(delta.service_tier)
         except ConversionError as exc:
             raise StreamError(str(exc)) from exc
+        self.service_tier = _reported_service_tier(delta.service_tier)
+        known_usage = delta.input_tokens is not None and delta.output_tokens is not None
         if self.protocol == Protocol.CHAT:
             events = [self._chat_chunk([{"index": 0, "delta": {}, "finish_reason": delta.reason}])]
-            if delta.input_tokens is not None and delta.output_tokens is not None:
+            if known_usage:
                 events.append(self._chat_chunk([], _encode_usage(delta, Protocol.CHAT)))
             events.append(SSEEvent("message", "[DONE]"))
             return events
         if self.protocol == Protocol.MESSAGES:
-            if delta.input_tokens is None or delta.output_tokens is None:
-                raise StreamError("Messages final event requires real input_tokens and output_tokens")
             events = self._close_text()
             reason = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens"}[delta.reason or ""]
             events.extend(
@@ -614,20 +615,20 @@ class StreamEncoder:
                         {
                             "type": "message_delta",
                             "delta": {"stop_reason": reason, "stop_sequence": None},
-                            "usage": _encode_usage(delta, Protocol.MESSAGES),
+                            # Without a provider report the counts announced at
+                            # message_start stand; nothing is estimated here.
+                            "usage": _encode_usage(delta, Protocol.MESSAGES) if known_usage else {"output_tokens": 0},
                         },
                     ),
                     _event("message_stop", {"type": "message_stop"}),
                 ]
             )
             return events
-        if delta.input_tokens is None or delta.output_tokens is None:
-            raise StreamError("Responses final event requires input and output token usage")
         incomplete = delta.reason == "length"
         events = self._close_text(status="incomplete" if incomplete else "completed")
         response = self._response_snapshot(
             "incomplete" if incomplete else "completed",
-            usage=_encode_usage(delta, Protocol.RESPONSES),
+            usage=_encode_usage(delta, Protocol.RESPONSES) if known_usage else None,
             incomplete_details={"reason": "max_output_tokens"} if incomplete else None,
         )
         return events + [
