@@ -12,7 +12,9 @@ import pytest
 
 from protoverta.core import Protocol
 from protoverta.error_classes import DEFAULT_RETRY_CLASSES, RetryPolicy, classify, describe
+from protoverta.retry import _stream_verdict
 from protoverta.server import GatewayConfig, GatewayHTTPServer, make_handler
+from protoverta.sse import SSEEvent
 
 # Messages seen from real providers (2026-11-07 .. 2026-11-10 live checks).
 AZURE = {
@@ -287,6 +289,27 @@ def test_the_reason_reaches_the_client_whatever_its_form(raw, shown):
         status, _, answer = call(address, "/v1/chat/completions", CHAT_REQUEST)
     assert status == 410
     assert shown in json.loads(answer)["error"]["message"]
+
+
+def test_an_unknown_error_that_never_changes_is_given_up_early():
+    upstream = Upstream(lambda: http_error(400, {"error": {"message": f"Kaputt (request {upstream.calls}a7)"}}))
+    with gateway(upstream) as address:
+        status, _, payload = call(address, "/v1/chat/completions", CHAT_REQUEST)
+    assert (status, upstream.calls) == (400, 3)
+    assert b"Kaputt" in payload
+
+
+def test_an_unknown_error_that_changes_is_retried():
+    replies = [http_error(400, {"error": {"message": word}}) for word in ("one", "two", "three", "four")]
+    upstream = Upstream(*replies, CHAT_OK)
+    with gateway(upstream) as address:
+        status, _, _ = call(address, "/v1/chat/completions", CHAT_REQUEST)
+    assert (status, upstream.calls) == (200, 5)
+
+
+def test_a_chat_chunk_that_says_there_is_no_error_is_not_a_failure():
+    event = SSEEvent("message", '{"error":null,"choices":[{"delta":{"content":"hi"}}]}')
+    assert _stream_verdict("chat", event) == "ok"
 
 
 def test_exhausted_retries_return_the_last_error_and_open_a_give_up_window():

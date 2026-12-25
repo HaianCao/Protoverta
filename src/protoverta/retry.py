@@ -7,6 +7,7 @@ import copy
 import io
 import json
 import math
+import re
 import time
 from collections.abc import Callable
 from email.message import Message
@@ -57,6 +58,10 @@ class UpstreamOpener(Protocol[ResponseT_co]):
 
 #: The share of ``progress_timeout`` after which a first attempt without a single byte is abandoned.
 _FIRST_PATIENCE = 0.4
+#: Retries for an unknown error that never changes; a passing problem ends or changes sooner.
+_MOST_SAME_UNKNOWN = 2
+#: Request IDs, times and counters inside an error text.
+_VARYING = re.compile(r"\b[\w-]*\d[\w-]*\b")
 #: Seconds a CLI may wait silently before it asks again.
 _LONGEST_CLIENT_WAIT = 60.0
 
@@ -224,7 +229,7 @@ def _stream_verdict(protocol: str, event: Any) -> str:
     if not isinstance(payload, dict):
         return "ok"
     if protocol == "chat":
-        if "error" in payload:
+        if payload.get("error"):
             return "failed"
         choices = payload.get("choices")
         for choice in choices if isinstance(choices, list) else []:
@@ -291,6 +296,15 @@ class RetryRun:
         self.time_left = time_left
         self.retries = 0
         self.waited = 0.0
+        self._last_unknown: str | None = None
+        self._same_unknown = 0
+
+    def _repeats_itself(self, error_class: ErrorClass, reason: str) -> bool:
+        """Whether an error of unknown cause keeps coming back in the same words."""
+        words = _VARYING.sub("", reason) if error_class == "unknown" else None
+        self._same_unknown = self._same_unknown + 1 if words == self._last_unknown else 0
+        self._last_unknown = words
+        return words is not None and self._same_unknown >= _MOST_SAME_UNKNOWN
 
     def note(self, message: str) -> None:
         if self.log is not None:
@@ -314,6 +328,8 @@ class RetryRun:
         """
         policy = self.policy
         if self.retries >= policy.max_retries or not policy.retryable(error_class, status, headers):
+            return False
+        if self._repeats_itself(error_class, reason):
             return False
         if not self.state.may_retry(policy.give_up_window_seconds):
             return False
