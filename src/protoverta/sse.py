@@ -9,6 +9,9 @@ from __future__ import annotations
 import codecs
 from dataclasses import dataclass
 
+#: Room for a complete answer in one event, such as ``response.completed`` with a large file in it.
+MAX_EVENT_CHARS = 8 * 1024 * 1024
+
 
 @dataclass(frozen=True, slots=True)
 class SSEEvent:
@@ -22,12 +25,13 @@ class SSEEvent:
 class SSEParser:
     """Incremental server-sent-events parser; feed it arbitrary byte chunks and receive complete events."""
 
-    def __init__(self, *, max_event_chars: int = 1_000_000, errors: str = "strict") -> None:
+    def __init__(self, *, max_event_chars: int = MAX_EVENT_CHARS, errors: str = "strict") -> None:
         if max_event_chars <= 0:
             raise ValueError("max_event_chars must be positive")
         self._max_event_chars = max_event_chars
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors)
-        self._line = ""
+        self._started = False
+        self._line: list[str] = []
         self._pending_cr = False
         self._event_type = ""
         self._data: list[str] = []
@@ -43,10 +47,12 @@ class SSEParser:
         self._event_type = ""
         self._data = []
         self._event_chars = 0
-        return [event]
+        # Some servers keep the connection open with empty data; no API gives it a meaning.
+        return [event] if event.data.strip() else []
 
     def _process_line(self) -> list[SSEEvent]:
-        line, self._line = self._line, ""
+        line = "".join(self._line)
+        self._line.clear()
         if not line:
             return self._dispatch()
         if line.startswith(":"):
@@ -63,13 +69,17 @@ class SSEParser:
         return []
 
     def _extend_line(self, text: str) -> None:
-        self._line += text
+        if text:
+            self._line.append(text)
         self._event_chars += len(text)
         if self._event_chars > self._max_event_chars:
             raise ValueError("SSE event exceeds size limit")
 
     def feed(self, chunk: bytes) -> list[SSEEvent]:
         text = self._decoder.decode(chunk)
+        if text and not self._started:
+            self._started = True
+            text = text.removeprefix("\ufeff")
         if self._pending_cr and text:
             self._pending_cr = False
             text = text.removeprefix("\n")
@@ -88,10 +98,10 @@ class SSEParser:
     def finish(self, *, strict: bool = False) -> list[SSEEvent]:
         remaining = self._decoder.decode(b"", final=True)
         if remaining:
-            self._line += remaining
+            self._line.append(remaining)
         incomplete = bool(self._line or self._data or self._event_type)
         # An EOF without a blank line is an incomplete event, not completion.
-        self._line = ""
+        self._line.clear()
         self._data = []
         self._event_type = ""
         self._event_chars = 0

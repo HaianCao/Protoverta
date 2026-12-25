@@ -6,6 +6,7 @@ import pytest
 
 from protoverta.errors import UnsupportedFeatureError
 from protoverta.lenient_stream import LenientDecoder, portable_answer
+from protoverta.sse import SSEParser
 from protoverta.stream_pipe import StreamTranscoder
 from protoverta.streaming import StreamError, UnsupportedStreamFeatureError, UpstreamReportedError
 
@@ -284,3 +285,35 @@ def test_last_event_without_a_blank_line_and_broken_utf8():
     raw = wire([chat({"content": "a"}), chat(None, "stop")]) + b"data: [DONE]"
     assert run("chat", raw) == ("a", [], "completed")
     assert run("chat", raw.replace(b'"a"', b'"\xff"'))[0] == "\ufffd"
+
+
+def answer(raw, step=5):
+    pipe = StreamTranscoder("chat", "messages", decoder=decoder("chat"), messages_usage_policy="deferred")
+    out = b"".join(pipe.feed(raw[index : index + step]) for index in range(0, len(raw), step)) + pipe.finish()
+    events = [json.loads(event.data) for event in SSEParser().feed(out)]
+    return "".join(event["delta"].get("text", "") for event in events if event["type"] == "content_block_delta")
+
+
+def piece(text):
+    return b"data: " + json.dumps({"choices": [{"delta": {"content": text}}]}).encode() + b"\n\n"
+
+
+STOP = b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+
+
+@pytest.mark.parametrize(
+    ("raw", "text"),
+    [
+        (b"\xef\xbb\xbf" + piece("hello") + STOP, "hello"),
+        (b"data:\n\n" + piece("hel") + b"data: \n\n" + piece("lo") + STOP, "hello"),
+        (piece("hi \ud83d") + piece("\ude00!") + STOP, "hi \U0001f600!"),
+        (piece("cut \ud83d") + piece("off") + STOP, "cut off"),
+        (piece("\ude00 end") + STOP, "\ufffd end"),
+    ],
+)
+def test_marks_empty_events_and_split_emoji_do_not_break_an_answer(raw, text):
+    assert answer(raw) == text
+
+
+def test_one_event_may_hold_a_large_file():
+    assert len(answer(piece("x" * 3_000_000) + STOP, 4096)) == 3_000_000

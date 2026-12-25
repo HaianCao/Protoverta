@@ -21,7 +21,7 @@ import json
 import re
 import uuid
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .chat_compat import call_arguments
@@ -86,6 +86,32 @@ def _plain_text(value: Any) -> str:
     return "".join(text for text in texts if isinstance(text, str))
 
 
+class _Halves:
+    """Joins emoji that a server cut in half between two events.
+
+    JavaScript counts an emoji as two characters, so a router that splits text
+    by length leaves half of it in each event, which no UTF-8 encoder accepts.
+    """
+
+    def __init__(self) -> None:
+        self.waiting: dict[tuple[str | int, ...], str] = {}
+
+    def mend(self, value: Any, path: tuple[str | int, ...] = ()) -> Any:
+        if isinstance(value, dict):
+            return {self._text(key, ()): self.mend(item, (*path, key)) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self.mend(item, (*path, index)) for index, item in enumerate(value)]
+        return self._text(value, path) if isinstance(value, str) else value
+
+    def _text(self, text: str, path: tuple[str | int, ...]) -> str:
+        first = self.waiting.pop(path, "")
+        if first and "\udc00" <= text[:1] <= "\udfff":
+            text = first + text
+        if path and "\ud800" <= text[-1:] <= "\udbff":
+            self.waiting[path], text = text[-1], text[:-1]
+        return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def _dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
@@ -132,6 +158,7 @@ class LenientDecoder(StreamDecoder):
         self.requested_model = model
         self.tool_names = frozenset(tool_names)
         self.call_ids = set(used_call_ids)
+        self.halves = _Halves()
         self.partials: dict[int, _Partial] = {}
         #: Arguments held back: they opened with a quote, so they may be encoded twice.
         self.quoted: dict[int, str] = {}
@@ -155,7 +182,7 @@ class LenientDecoder(StreamDecoder):
             return self._read_chat(event)
         if event.data.strip() == "[DONE]":
             return self._done() if self.reason is not None else []
-        body = _json_event(event, "stream event")
+        body = self._body(event, "stream event")
         kind = body.get("type")
         kind = kind if isinstance(kind, str) else event.event
         if kind == "error" or body.get("error") and "response" not in body:
@@ -167,6 +194,16 @@ class LenientDecoder(StreamDecoder):
         return self.reason is not None and not self.ended
 
     # -- Shared pieces -------------------------------------------------------
+
+    def _body(self, event: SSEEvent, label: str) -> dict[str, Any]:
+        try:
+            return _json_event(event, label)
+        except StreamError:
+            try:
+                mended = json.dumps(self.halves.mend(json.loads(event.data)))
+            except (ValueError, RecursionError):
+                mended = event.data
+            return _json_event(replace(event, data=mended), label)
 
     @staticmethod
     def _error(body: dict[str, Any]) -> UpstreamReportedError:
@@ -354,7 +391,7 @@ class LenientDecoder(StreamDecoder):
             if self.reason is None and not (self.saw_text or self.saw_tool or self.partials):
                 raise StreamError("the stream ended without an answer")
             return self._done()
-        body = _json_event(event, "Chat chunk")
+        body = self._body(event, "Chat chunk")
         if body.get("error") or body.get("object") == "error" or event.event == "error":
             raise self._error(body)
         self._tier(body.get("service_tier"))
