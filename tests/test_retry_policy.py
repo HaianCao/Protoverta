@@ -11,7 +11,7 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 from protoverta.core import Protocol
-from protoverta.error_classes import DEFAULT_RETRY_CLASSES, RetryPolicy, classify
+from protoverta.error_classes import DEFAULT_RETRY_CLASSES, RetryPolicy, classify, describe
 from protoverta.server import GatewayConfig, GatewayHTTPServer, make_handler
 
 # Messages seen from real providers (2026-11-07 .. 2026-11-10 live checks).
@@ -96,6 +96,37 @@ OPENROUTER_MESSAGES_400 = {
 def test_real_provider_errors_are_classified(status, body, expected):
     raw = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
     assert classify(status, raw) == expected
+
+
+@pytest.mark.parametrize("status", [405, 406, 410, 411, 414, 415, 417, 431, 451, 501, 505])
+def test_a_status_that_will_not_change_is_not_retried(status):
+    assert not RetryPolicy().retryable(classify(status, b"no"), status)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "kind", "words"),
+    [
+        # NVIDIA NIM, 2026-12-25: the session hung on a model that had been removed.
+        (
+            410,
+            {
+                "type": "about:blank",
+                "title": "Gone",
+                "status": 410,
+                "detail": "The model 'a/b' has reached its end of life on 2026-10-03 and is no longer available.",
+            },
+            "model_not_found",
+            "end of life",
+        ),
+        (400, {"error": {"message": "The model x has been decommissioned"}}, "model_not_found", "decommissioned"),
+        (422, {"detail": [{"loc": ["body"], "msg": "field is required"}]}, "invalid_request", "field is required"),
+        (400, {"code": 1001, "msg": "unknown model"}, "model_not_found", "unknown model"),
+    ],
+)
+def test_other_error_shapes_are_read(status, body, kind, words):
+    raw = json.dumps(body).encode()
+    assert classify(status, raw) == kind
+    assert words in describe(kind, status, raw)
 
 
 def test_stream_and_transport_failures():
@@ -240,6 +271,22 @@ def test_deterministic_errors_are_not_retried_and_marked_final():
     assert (status, upstream.calls) == (400, 1)
     assert "x-should-retry: false" in head
     assert "not a valid model id" in payload.decode().lower()
+
+
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        (b'{"title":"Gone","status":410,"detail":"The model has reached its end of life."}', "end of life"),
+        (b"model switched off", "model switched off"),
+        (b"<html><body>Gone</body></html>", "upstream HTTP 410"),
+        (b"", "upstream HTTP 410"),
+    ],
+)
+def test_the_reason_reaches_the_client_whatever_its_form(raw, shown):
+    with gateway(Upstream(http_error(410, raw))) as address:
+        status, _, answer = call(address, "/v1/chat/completions", CHAT_REQUEST)
+    assert status == 410
+    assert shown in json.loads(answer)["error"]["message"]
 
 
 def test_exhausted_retries_return_the_last_error_and_open_a_give_up_window():

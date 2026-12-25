@@ -94,7 +94,7 @@ _MESSAGE_RULES: tuple[tuple[str, ErrorClass], ...] = (
         "context_length",
     ),
     (
-        r"model .*(not found|does not exist|not available|is not supported)|not a valid model|unknown model|no such model|invalid model",
+        r"model .*(not found|does not exist|not available|is not supported|no longer (available|supported)|end of life|decommissioned|discontinued)|not a valid model|unknown model|no such model|invalid model",
         "model_not_found",
     ),
     (
@@ -119,13 +119,17 @@ _STATUS_CLASSES: dict[int, ErrorClass] = {
     404: "model_not_found",
     408: "network",
     409: "server",
+    410: "model_not_found",
     413: "context_length",
+    451: "auth",
     429: "rate_limit",
     500: "server",
     502: "server",
     503: "overloaded",
     504: "server",
     529: "overloaded",
+    # Statements about the request or the address; the same request gets the same answer.
+    **dict.fromkeys((405, 406, 411, 414, 415, 417, 431, 501, 505), "invalid_request"),
 }
 
 
@@ -185,6 +189,17 @@ def _provider_reason(error: dict[object, object]) -> str:
     return ""
 
 
+def _wording(error: dict[object, object]) -> str:
+    """The message, also where servers put it that follow another convention."""
+    for key in ("message", "msg", "detail", "title"):  # The last two are RFC 9457 and FastAPI.
+        value = error.get(key)
+        if isinstance(value, list):
+            value = "; ".join(str(item["msg"]) for item in value if isinstance(item, dict) and "msg" in item)
+        if isinstance(value, str) and value:
+            return value[:2000]
+    return ""
+
+
 def error_detail(body: object) -> tuple[str, str]:
     """Return ``(type_or_code, message)`` from any common provider error shape."""
     payload: object = body
@@ -207,8 +222,7 @@ def error_detail(body: object) -> tuple[str, str]:
     if not isinstance(error, dict):
         error = payload
     kind = next((value for key in ("code", "type") if isinstance(value := error.get(key), str) and value), "")
-    message = error.get("message")
-    text = message[:2000] if isinstance(message, str) else ""
+    text = _wording(error)
     reason = _provider_reason(error)
     if reason and reason not in text:
         text = f"{text}: {reason}" if text else reason

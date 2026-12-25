@@ -19,6 +19,9 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   concurrency slot until the lease ran out. Nothing is held during the wait now.
 - Changing a shared request or token limit made every request fail with 503 until
   the database was deleted. The new limits apply once the old ones are unused.
+- A model the provider has removed (HTTP 410), and other answers that never
+  change, are reported at once instead of being retried for ten minutes. Error
+  texts in RFC 9457 and FastAPI form are read too.
 - An answer with a tool call written as text could stall the gateway for minutes
   when the model left out a closing tag.
 - When a provider took a request and never answered, the CLI waited five minutes

@@ -832,26 +832,29 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _upstream_refused(self, exc: HTTPError, prepared: PreparedRequest) -> None:
         """Relay the provider's error status, in the client's own error format."""
+        raw, detail = b"", None
         try:
-            raw = self._read_all(exc, "upstream error is too large")
-            error = decode_json(raw)
-            detail = error.get("error") if isinstance(error, dict) else None
-            if not isinstance(detail, dict):
-                raise TypeError("not an API error object")
-            too_long = prompt_too_long(exc.code, error)
-            if not prepared.translated and 400 <= exc.code < 600 and not too_long:
+            try:
+                raw = self._read_all(exc, "upstream error is too large")
+                error = decode_json(raw)
+                detail = error.get("error") if isinstance(error, dict) else None
+            except (ValueError, TypeError, UnicodeError, OSError, HTTPException, RecursionError):
+                pass  # The status alone is still an answer.
+            too_long = prompt_too_long(exc.code, raw)
+            if isinstance(detail, dict) and not prepared.translated and 400 <= exc.code < 600 and not too_long:
                 self._raw_json(exc.code, raw, exc.headers)
-            else:
-                code = "context_length_exceeded" if too_long else detail.get("code")
-                self._error(
-                    exc.code,
-                    error_detail(error)[1] or f"upstream HTTP {exc.code}",
-                    code=code if isinstance(code, str) else None,
-                    phase="upstream",
-                    headers=exc.headers,
-                )
-        except (ValueError, TypeError, UnicodeError, OSError, HTTPException, RecursionError):
-            self._error(exc.code, f"upstream HTTP {exc.code}", phase="upstream", headers=exc.headers)
+                return
+            reason = error_detail(raw)[1]
+            if not isinstance(detail, dict):
+                reason = "" if reason.lstrip().startswith("<") else " ".join(reason.split())[:500]
+            code = "context_length_exceeded" if too_long else detail.get("code") if isinstance(detail, dict) else None
+            self._error(
+                exc.code,
+                reason or f"upstream HTTP {exc.code}",
+                code=code if isinstance(code, str) else None,
+                phase="upstream",
+                headers=exc.headers,
+            )
         finally:
             self._trace.outcome = "upstream_http"
             self._trace.phase = "upstream"
