@@ -50,8 +50,7 @@ permission to log real credentials elsewhere.
 `check_sdk.py --installed` disables checkout pythonpath and tests the installed
 core. The coordinated ecosystem validator installs matching wheels plus the
 pinned test SDKs into a fresh venv and runs this gate. Source core CI has a
-separate Windows/Linux x Python 3.11/3.13 SDK job; release also checks it. These
-workflow definitions are not evidence that remote CI has run.
+separate Windows/Linux x Python 3.11/3.13 SDK job; release also checks it.
 
 ## Explicit compatibility findings
 
@@ -104,9 +103,7 @@ This is bounded generated coverage, not exhaustive verification. `--installed`
 tests the installed library. Official full-schema findings are tracked separately
 in [the OpenResponses audit](openresponses-audit.md); they are not claimed as passes.
 
-Browser QA and measured soaks now have opt-in scripts, documented in
-[the validation matrix](validation-matrix.md). Additional SDK/client versions,
-provider certification and longer production loads remain separate coverage.
+Browser and load checks are described under [testing](testing.md).
 Never send real session payloads as fixtures.
 
 References: [OpenAI Python SDK](https://developers.openai.com/api/reference/python),
@@ -127,5 +124,3 @@ gate keep their exact SDK pins. Candidate artifacts record actual/baseline
 versions, `sdk_version_drift`, verdict and workflow stage outcomes. A pass with
 no drift is baseline evidence, not certification of a newer version. Dependency
 installation failures remain failures, not semantic incompatibility verdicts.
-See [the CI job review](https://github.com/HaianCao/Protoverta/blob/812134e/docs/development/ci-jobs-review-2026-11-04.md) for local evidence and
-remote/candidate gates still pending.
