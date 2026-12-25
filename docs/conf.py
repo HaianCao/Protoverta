@@ -41,6 +41,7 @@ napoleon_numpy_docstring = False
 
 intersphinx_mapping = {"python": ("https://docs.python.org/3", None)}
 
+templates_path = ["_templates"]
 html_theme = "furo"
 html_title = f"Protoverta {release}"
 html_static_path = ["_static"]
