@@ -44,6 +44,7 @@ from .error_classes import RetryPolicy, error_detail, prompt_too_long
 from .errors import UnsupportedFeatureError
 from .failures import FailurePhase, gateway_failure
 from .gateway_config import GatewayConfig
+from .gateway_request import apply_upstream_reasoning
 from .json_wire import decode_json, encode_json
 from .lenient_stream import LenientDecoder, portable_answer
 from .lifetime import DisconnectWatch
@@ -104,40 +105,6 @@ _PATHS = {
     "/v1/messages": Protocol.MESSAGES,
     "/v1/responses": Protocol.RESPONSES,
 }
-
-
-def apply_upstream_reasoning(payload: dict[str, Any], protocol: Protocol, policy: str) -> dict[str, Any]:
-    """Apply an explicit operator override after conversion, without hiding output.
-
-    provider_default leaves the request untouched. Disabled policies override any
-    request-level effort/budget; unsupported models must return their own error.
-    OpenRouter's vendor extension is opt-in, never inferred from the hostname.
-    """
-    if policy == "provider_default":
-        return payload
-    if policy not in ("disabled", "openrouter_disabled"):
-        raise ValueError("invalid upstream reasoning policy")
-    outbound = dict(payload)
-    for key in ("reasoning", "reasoning_effort", "thinking"):
-        outbound.pop(key, None)
-    if protocol == Protocol.MESSAGES:
-        outbound["thinking"] = {"type": "disabled"}
-        if "output_config" in outbound:
-            if not isinstance(outbound["output_config"], dict):
-                raise ConversionError("output_config must be an object")
-            output_config = dict(outbound["output_config"])
-            output_config.pop("effort", None)
-            if output_config:
-                outbound["output_config"] = output_config
-            else:
-                outbound.pop("output_config")
-    elif policy == "openrouter_disabled":
-        outbound["reasoning"] = {"enabled": False}
-    elif protocol == Protocol.CHAT:
-        outbound["reasoning_effort"] = "none"
-    else:
-        outbound["reasoning"] = {"effort": "none"}
-    return outbound
 
 
 @dataclass(slots=True)
