@@ -1,6 +1,6 @@
 # OpenRouter
 
-API prefix `https://openrouter.ai/api/v1`; it offers all three APIs. Current results by model are under [tested providers](providers.md).
+API prefix `https://openrouter.ai/api/v1`; it offers all three APIs. Other providers: [Providers](providers.md).
 
 ## Reasoning
 

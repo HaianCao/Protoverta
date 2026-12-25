@@ -21,11 +21,11 @@ When the context fills up, both CLIs can ask the model for a plain-text summary 
 
 A closed Codex subagent that is resumed could silently continue on the parent's model. With `codex_model_safe_resume` the gateway refuses this (`codex_closed_resume`).
 
-## What was checked
+How well a model continues from another model's history depends on the model.
 
-With scripted local providers, both CLIs resumed text and tool history after changing the provider, the model and the API, in every combination of the three APIs, and after text compaction. With real providers, sessions moved between APIs on OpenRouter and from OpenRouter to NVIDIA NIM (October 2026). This does not prove that every model continues well from another model's history.
+## Trying it
 
-To repeat a check from a checkout:
+From a checkout of the repository:
 
 ```powershell
 python scripts/smoke_resume.py --client claude --source chat --target responses --adapter-source ../free-claude-cli --change-provider --change-model --tool-loop

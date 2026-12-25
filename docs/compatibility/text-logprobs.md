@@ -70,8 +70,7 @@ request. `finish()` remains mandatory at upstream EOF.
 The official baseline omits these controls. Supporting requested probabilities
 does not fill omitted fields or establish full-schema compliance.
 
-
-Primary sources checked 2026-11-04:
+References:
 [Chat API](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create),
 [Responses API](https://developers.openai.com/api/reference/python/resources/responses/methods/retrieve),
 and pinned official OpenResponses token/alternative schemas from the

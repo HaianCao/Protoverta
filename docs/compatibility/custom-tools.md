@@ -19,7 +19,6 @@ definitions, forced choices, calls and text results directly in either direction
 
 Provider support must be recorded separately as `custom_tools`. An OpenAI
 schema is not evidence that another Chat-compatible provider supports it.
-No live provider certification was performed for this feature.
 
 ## Streaming boundary
 

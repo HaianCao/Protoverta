@@ -44,7 +44,7 @@ No probability values are inferred from generated text, and no default penalty
 or top-k is invented. Native passthrough is unchanged. Consequently these
 features do not remove the baseline schema findings for omitted controls.
 
-Sources checked 2026-11-04:
+References:
 [official Chat API controls](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create),
 [OpenResponses specification](https://www.openresponses.org/specification), and
 the audit's unchanged pinned `openresponses@8907bc3b7c4300ff5c21fd647cfde9929243afa1`

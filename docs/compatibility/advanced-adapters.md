@@ -2,7 +2,7 @@
 
 These optional features extend the protocol core without changing the default
 strict reasoning contract, editing real CLI sessions, or selecting another model.
-No built-in example below is a live provider certification.
+The examples below use made-up providers.
 
 ## Declarative provider profiles
 

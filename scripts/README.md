@@ -27,4 +27,4 @@ They drive the installed Codex CLI or Claude Code against scripted loopback upst
 
 `probe_clients.py`, `probe_models.py`, `probe_formats.py`, `probe_images.py`, `probe_logprobs.py`, `probe_namespace.py`.
 
-Each needs an explicit `--allow-live` (or equivalent) flag and reads keys from the environment; results report shapes and counts, never response content or keys. Provider findings are summarised in [`docs/compatibility/providers.md`](../docs/compatibility/providers.md).
+Each needs an explicit `--allow-live` (or equivalent) flag and reads keys from the environment; results report shapes and counts, never response content or keys. Results are recorded in [`docs/development/provider-checks.md`](../docs/development/provider-checks.md).

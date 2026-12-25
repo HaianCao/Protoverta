@@ -45,23 +45,18 @@ is fabricated, re-signed, summarized or forwarded to another provider. Native
 routes are untouched. Successful streams record diagnostics feature
 `reasoning_omitted`. The default remains `reject`.
 
-Why it exists (live checks, 2026-11-06, Claude-style Messages tool loop over
-Chat providers): a disable request is not portable. `stealth/crouton-alpha`
-(OpenRouter) answers `reasoning_effort: none` with HTTP 400 "Reasoning is
-mandatory"; `minimaxai/minimax-m3.1-flash` and `z-ai/glm-5.3-flash` (NVIDIA NIM)
-ignore it and still stream `reasoning_content`; `deepseek-ai/deepseek-v4.1-flash`
-honours it. Under `reject` all five tested models failed the first turn; under
-`omit` all five completed a two-turn tool loop, including models that reason on
-every turn. The launchers' `auto` policy now leaves the provider default in
-place and selects `omit` on translated routes (plus unsigned public reasoning
-between Chat and Responses). Choose an explicit `disabled` policy to request
-less reasoning compute where a model honours it.
+A request to turn reasoning off is not portable: some models refuse it, some
+ignore it and reason anyway, and some honour it. With `reject`, a model that
+reasons regardless fails on the first turn; with `omit`, the conversation
+continues. The launchers' `auto` policy therefore leaves the provider's default
+in place and selects `omit` on translated routes, and keeps unsigned public
+reasoning between Chat and Responses. Choose an explicit `disabled` policy to
+save reasoning tokens where a model honours it.
 
 ## Provider errors inside a stream
 
-Some servers return HTTP 200 and then an error object as an SSE event (NVIDIA
-NIM `deepseek-ai/deepseek-v4.1-flash` does this for `reasoning_effort: medium`
-while accepting `low`/`high`). Translated routes surface the provider's bounded,
+Some servers return HTTP 200 and then an error object as an SSE event, for
+example for a reasoning effort the model does not accept. Translated routes surface the provider's bounded,
 secret-redacted message ("upstream provider reported an error: ..."), using the
 provider's 4xx status and its standard error code before any output (with
 `x-should-retry: false`, except 408/409/429) or 502 otherwise, instead of a
@@ -71,8 +66,7 @@ efforts in a version-2 capability record to reject such requests before I/O.
 Messages requires its own thinking/signature contract. Unsigned text is not
 mapped to Messages thinking, given a fake signature, or inserted into ordinary
 assistant text. A provider returning such output on a translated Messages route
-can therefore still fail. The successful text-only CLI probes do not remove
-that boundary.
+can therefore still fail.
 
 For translated SSE, unsupported reasoning detected before any answer/tool
 payload returns HTTP 422 with `code: unsupported_reasoning` and
@@ -82,8 +76,8 @@ answer/tool output has already been sent, the stream ends with an error event,
 never a fabricated successful terminal event. Malformed or truncated upstream
 streams remain upstream errors, not reasoning-policy errors.
 
-CodexApter's integration branch exposes the option only for a Chat gateway
-provider. In TOML it is `public_reasoning = true`; setup has an advanced checkbox.
+CodexApter has the option for Chat providers in gateway mode:
+`public_reasoning = true` in its configuration file.
 ClaudApter does not expose it because its downstream protocol is Messages.
 Provider capability registries recognize `public_reasoning` independently of
 `reasoning_effort`.

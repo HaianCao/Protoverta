@@ -81,12 +81,12 @@ Schema enforcement is the upstream provider's responsibility. Protoverta does
 not buffer a stream for local schema validation, repair JSON, fabricate success
 after a refusal, or hide token-limit truncation. Native forwarding is unchanged.
 
-Live synthetic checks can be reproduced with `scripts/probe_formats.py --source
+To check a provider, run `scripts/probe_formats.py --source
 responses --upstream chat --stream --model MODEL_ID --key-env KEY_VARIABLE
---allow-live`. The script requires explicit live-call acknowledgement and only
-checks a fixed synthetic schema. See [the recorded provider results](openrouter.md).
+--allow-live`. It sends one small made-up
+schema and may cost money.
 
-References checked 2026-10-23:
+References:
 
 - [OpenAI function calling](https://developers.openai.com/api/docs/guides/function-calling)
 - [OpenAI structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs)

@@ -24,11 +24,7 @@ passthrough remain unchanged. Serving-tier metadata is observational, not
 reasoning state or an instruction to the model. This does not enable translated
 `service_tier` requests: unsupported request controls are still rejected.
 
-The official OpenResponses baseline fixture supplies no tier, so the existing
-12 tier findings remain. This implementation preserves available source facts;
-it does not manufacture facts to turn that audit green.
-
-References checked 2026-11-04:
+References:
 [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create),
 [Responses](https://developers.openai.com/api/reference/python/resources/responses/methods/retrieve).
 The official documentation distinguishes requested processing mode from the

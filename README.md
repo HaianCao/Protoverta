@@ -88,7 +88,7 @@ It can also retry temporary provider errors, leave out request parts a provider 
 | [Retries](https://haiancao.github.io/Protoverta/retries.html) | What is sent again, and when |
 | [Command reference](https://haiancao.github.io/Protoverta/cli.html) | Every option |
 | [Compatibility guides](https://haiancao.github.io/Protoverta/compatibility/index.html) | What each feature converts and rejects |
-| [Tested providers](https://haiancao.github.io/Protoverta/compatibility/providers.html) | Results and limits by provider |
+| [Providers](https://haiancao.github.io/Protoverta/compatibility/providers.html) | How providers differ, and settings for common ones |
 | [Python API](https://haiancao.github.io/Protoverta/api/index.html) | Classes and functions |
 
 ## Contributing

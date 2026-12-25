@@ -44,13 +44,8 @@ Image detail selectors and provider-owned file IDs retain the restrictions above
 Capability records distinguish `image_tool_results` from ordinary `images`.
 See [OpenAI function outputs](https://developers.openai.com/api/docs/guides/function-calling).
 
-One live SSE sample passed Responses → Chat through NVIDIA NIM
-`minimaxai/minimax-m3.1-flash`, with public reasoning enabled. The probe generated
-a 32×32 red-left/blue-right PNG and required both colors in the correct order in
-the answer. It did not send a user image. This verifies that sample/route, not
-all image formats/models or all six live routes. Reproduce with
-`scripts/probe_images.py --allow-live` and explicit source/upstream/model/key
-environment options.
+To check a route with a real provider, run `scripts/probe_images.py --allow-live`
+with the source, upstream, model and key environment options.
 
 Sources: [OpenAI image inputs](https://developers.openai.com/api/docs/guides/images-vision)
 and [Anthropic vision](https://platform.claude.com/docs/en/build-with-claude/vision).
