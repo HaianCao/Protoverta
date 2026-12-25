@@ -2,8 +2,8 @@ import json
 
 import pytest
 
+from protoverta.cli_requests import prepare_claude_request
 from protoverta.core import ConversionError, convert_response
-from protoverta.profiles import prepare_claude_request
 from protoverta.sse import SSEParser, encode_sse
 from protoverta.stream_encoder import StreamEncoder
 from protoverta.stream_pipe import StreamTranscoder
@@ -175,13 +175,14 @@ def test_truncated_text_json_roundtrip_and_measured_details():
         convert_response(response, "responses", "chat")
 
 
-def test_claude_profile_is_explicit_and_does_not_erase_thinking():
+def test_claude_profile_drops_hints_and_labels_tool_errors():
     body = {
         "model": "m",
         "metadata": {"user_id": "fixture"},
         "thinking": {"type": "disabled"},
         "system": [{"type": "text", "text": "rules", "cache_control": {"type": "ephemeral"}}],
         "messages": [
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "a", "name": "run", "input": {}}]},
             {
                 "role": "user",
                 "content": [
@@ -192,16 +193,14 @@ def test_claude_profile_is_explicit_and_does_not_erase_thinking():
                         "content": "failed",
                     }
                 ],
-            }
+            },
         ],
     }
     result = prepare_claude_request(body)
     assert "cache_control" not in result["system"][0]
-    assert result["messages"][0]["content"][0]["content"] == "[Tool execution error]\nfailed"
-    assert body["messages"][0]["content"][0]["is_error"] is True
-    body["thinking"] = {"type": "adaptive"}
-    with pytest.raises(ConversionError, match="thinking disabled"):
-        prepare_claude_request(body)
+    assert result["messages"][1]["content"][0]["content"] == "[Tool execution error]\nfailed"
+    assert body["messages"][1]["content"][0]["is_error"] is True
+    assert not {"metadata", "thinking"} & set(result)
 
 
 @pytest.mark.parametrize(

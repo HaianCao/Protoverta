@@ -40,13 +40,26 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 - Tools that Codex groups in a namespace reached translated providers under
   opaque names such as `pv_ns_25c413...`; models now see readable ones such as
   `goals__get_goal`.
+- With a client profile, one item a provider cannot read no longer blocks a
+  Claude Code or Codex conversation for good. This happened after switching
+  providers (web search results, citations, generated pictures), after a broken
+  tool call, and when a provider numbers the calls of every answer from zero.
+- With a client profile, answers no longer fail over unknown events, fields and
+  finish reasons, citations, missing or repeated call IDs, tool input that is not
+  valid JSON, incomplete Responses events, or a JSON body instead of a stream.
+- Results of parallel Codex calls reach Messages providers in one message.
+- An error for a too long conversation sent inside a stream is recognized, so
+  the CLI compacts. Stream errors name their cause with a client profile.
+- Same-protocol gateway routes accept Responses streams without sequence numbers
+  and with provider notices such as keepalives.
 - Requests rejected before their body was read (401, 404, 413, 503) could reach
   Windows clients as a connection reset instead of the error.
 
 ### Changed
 - Responses output keeps text that follows a tool call, in order.
-- PDF tool results map between Messages and Responses.
+- PDF tool results map between Messages and Responses, up to 32 MiB.
 - The client profiles send effort `xhigh` and `max` as `high`, and `minimal` as `low`.
+  They ignore settings without a counterpart instead of refusing the request.
 - `convert_request(..., arrange_history=True)` and
   `convert_response(..., messages_usage_policy="deferred")` expose the same
   policies to library users. Strict conversion is unchanged for history.

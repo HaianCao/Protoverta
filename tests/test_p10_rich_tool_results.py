@@ -6,8 +6,9 @@ from urllib.error import HTTPError
 import pytest
 from test_gateway_capabilities import listener, post
 
+from protoverta.cli_requests import prepare_claude_request
 from protoverta.core import ConversionError, Protocol, convert_request, convert_response
-from protoverta.profiles import prepare_claude_request, prepare_codex_request
+from protoverta.profiles import prepare_codex_request
 from protoverta.server import GatewayConfig
 from protoverta.sse import encode_sse
 from protoverta.stream_pipe import StreamTranscoder

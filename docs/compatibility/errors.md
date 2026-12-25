@@ -53,7 +53,8 @@ For translated JSON output, or SSE before visible payload, the gateway returns
 are committed, it emits a protocol-correct error without a successful terminal.
 `UnsupportedStreamFeatureError` is the corresponding `StreamError` subclass.
 Messages must retain its own semantics; refusal text is not flattened into an
-ordinary answer. Error messages for these categories never contain refusal text
+ordinary answer, except refusal text of Chat and Responses providers under a
+client profile. Error messages for these categories never contain refusal text
 or the matched private stop sequence. Reasoning keeps its existing separate
 `unsupported_reasoning` code and strict policy.
 
@@ -122,8 +123,8 @@ lose no information are normalized; see `protoverta.chat_compat`:
 | No `[DONE]` after `finish_reason` | Complete |
 | No usage | Responses omits it; `deferred` Messages output reports zero |
 
-Deviations that carry data the target cannot hold, or leave the answer
-incomplete, still fail:
+Without a client profile, deviations that carry data the target cannot hold,
+or leave the answer incomplete, fail:
 
 | Variant | Result |
 | --- | --- |
@@ -131,6 +132,31 @@ incomplete, still fail:
 | Stream ends before any `finish_reason` | `invalid_stream` ("stream ended before its terminal event") |
 | Text or tool data after `finish_reason` | `invalid_stream` |
 | `function_call`/`audio` with a non-null value | `invalid_stream`; explicit `null` is treated as omitted |
+
+### With a client profile
+
+A CLI repeats its whole conversation in every request, and repeats a request
+that failed. With `--client-profile codex` or `claude`, translated routes
+therefore keep the text, tool calls and usage of an answer and leave the rest out:
+
+| Variant | Result |
+| --- | --- |
+| Unknown events, fields, content blocks, citations, unrequested logprobs | Left out |
+| Unknown `finish_reason`, `stop_sequence`, `pause_turn`, or `[DONE]` without a reason | Complete answer |
+| Refusal text (Chat, Responses) | Delivered as the answer |
+| Missing or repeated tool call ID, also one used earlier in the conversation | Replaced by a new ID |
+| Tool name such as `functions.Read` or `read` for the declared `Read` | The declared name |
+| Tool input that is an object, encoded twice, or not valid JSON | Object text; decoded once; passed on, and the CLI reports it to the model |
+| Missing text or tool deltas in Responses, no `sequence_number` | Read from the completed items; items without `output_item.added` also pass same-protocol routes |
+| A complete JSON body although a stream was requested | Converted to a stream |
+
+An answer that stops early, an error the provider reports, `content_filter` and
+a Messages `refusal` still fail, with the reason in the message.
+
+In requests, the profile leaves out hints and provider-hosted tools, turns
+unreadable history items into text, gives repeated call IDs unique ones, and
+pairs every call with a result. Codex compaction state and stored responses
+belong to one provider and are still refused. So is Anthropic's `web_search`.
 
 Live route-doctor checks (`--allow-live`) record the resulting outcome, so the
 provider/protocol choice can be changed before regular use.

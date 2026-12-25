@@ -123,6 +123,17 @@ def test_corrupt_wire_never_commits_target_success(source, target, case):
     assert b"data: [DONE]\n" not in output
 
 
+def test_native_responses_items_need_no_announcement():
+    values = [(name, body) for name, body in frames("responses") if name != "response.output_item.added"]
+    pipe = StreamValidator("responses")
+    sent = b"".join(event(kind, body) for kind, body in values)
+    assert pipe.feed(sent) + pipe.finish() == sent
+    done = next(pair for pair in values if pair[0] == "response.output_item.done")
+    pipe = StreamValidator("responses")
+    with pytest.raises(StreamError):
+        pipe.feed(event(*values[0]) + event(*done) + event(*done))
+
+
 @pytest.mark.parametrize("protocol", ["messages", "responses"])
 def test_native_closed_item_index_cannot_be_reused(protocol):
     values = frames(protocol)

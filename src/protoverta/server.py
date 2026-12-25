@@ -28,6 +28,7 @@ from .admission import (
     SharedAdmission,
 )
 from .capabilities import CapabilityRegistry, _prefix, request_features, route_policies
+from .cli_requests import clean_codex_request, conversation_call_ids, prepare_claude_request, scrub_unicode
 from .context import TokenCount, assess_context
 from .core import (
     ConversionError,
@@ -41,11 +42,12 @@ from .error_classes import RetryPolicy, error_detail, prompt_too_long
 from .errors import UnsupportedFeatureError
 from .failures import FailurePhase, gateway_failure
 from .json_wire import decode_json, encode_json
+from .lenient_stream import LenientDecoder, portable_answer
 from .lifetime import DisconnectWatch
 from .model_snapshot import ModelMetadataUnavailable, ModelSnapshot
 from .namespaces import NamespaceMap
 from .observability import Observer, Outcome, RequestTrace
-from .profiles import prepare_claude_request, prepare_codex_request
+from .profiles import prepare_codex_request
 from .provider_profiles import ProviderProfiles
 from .resources import (
     ClientDisconnected,
@@ -681,6 +683,7 @@ def make_handler(
             tool_policy: BoundToolPolicy | None = None,
             text_logprobs: bool = False,
             max_top_logprobs: int | None = None,
+            decoder: LenientDecoder | None = None,
         ) -> None:
             native_guard: Callable[[SSEEvent], None] | None = None
             if config.codex_model_safe_resume and source == target == Protocol.RESPONSES:
@@ -710,6 +713,7 @@ def make_handler(
                     max_stream_bytes=config.max_stream_bytes,
                     max_stream_items=config.max_stream_items,
                     max_tool_argument_bytes=config.max_tool_argument_bytes,
+                    decoder=decoder,
                 )
                 if source != target
                 else StreamValidator(
@@ -795,13 +799,13 @@ def make_handler(
                     send_headers()
                     write_output(tail)
                 send_headers()
-                decoder = pipeline.decoder
+                reader = pipeline.decoder
                 stream_truncated = (
-                    getattr(decoder, "reason", None) == "length"
-                    or "length" in getattr(decoder, "finish_reasons", {}).values()
-                    or getattr(decoder, "truncated", False)
+                    getattr(reader, "reason", None) == "length"
+                    or "length" in getattr(reader, "finish_reasons", {}).values()
+                    or getattr(reader, "truncated", False)
                 )
-                if getattr(decoder, "upstream_error", False):
+                if getattr(reader, "upstream_error", False):
                     # A native upstream failure event was forwarded verbatim;
                     # the request did not succeed even though HTTP said 200.
                     self._trace.outcome = "upstream_http"
@@ -809,12 +813,12 @@ def make_handler(
                     return
                 self._trace.outcome = "truncated_output" if stream_truncated else "success"
                 self._trace.phase = "stream"
-                if getattr(decoder, "omitted_reasoning", False):
+                if getattr(reader, "omitted_reasoning", False):
                     self._trace.feature = "reasoning_omitted"
-                details = getattr(decoder, "usage_details", {})
+                details = getattr(reader, "usage_details", {})
                 self._trace.usage(
-                    getattr(decoder, "input_tokens", None),
-                    getattr(decoder, "output_tokens", None),
+                    getattr(reader, "input_tokens", None),
+                    getattr(reader, "output_tokens", None),
                     details.get("cached_input_tokens"),
                     details.get("cache_creation_input_tokens"),
                 )
@@ -832,7 +836,8 @@ def make_handler(
                     if isinstance(exc, UnsupportedStreamFeatureError)
                     else None
                 )
-                message = f"upstream stream error: {type(exc).__name__}"
+                detail = str(exc) if config.client_profile != "strict" and type(exc) is StreamError else ""
+                message = f"upstream stream error: {detail or type(exc).__name__}"
                 if isinstance(exc, UnsupportedReasoningError):
                     hint = (
                         "Messages requires its own thinking/signature contract; use native Messages or a compatible Responses route."
@@ -865,6 +870,8 @@ def make_handler(
                     # The provider's own message, bounded and secret-redacted.
                     message, code = str(exc), "upstream_error"
                     status = exc.status if exc.status is not None and exc.status < 500 else 502
+                    if prompt_too_long(exc.status, {"error": {"type": exc.kind, "message": exc.detail}}):
+                        status, code = 400, "context_length_exceeded"
                     self._trace.outcome, self._trace.phase = "upstream_http", "upstream"
                 req_path = getattr(self, "_request_path", None)
                 failure = gateway_failure(
@@ -1115,7 +1122,12 @@ def make_handler(
             try:
                 raw_body = self.rfile.read(length)
                 self._body_read = True
-                payload = decode_json(raw_body)
+                try:
+                    payload = decode_json(raw_body)
+                except ConversionError:
+                    if config.client_profile == "strict":
+                        raise
+                    payload = decode_json(scrub_unicode(raw_body))
                 if not isinstance(payload, dict):
                     raise ConversionError("request body must be a JSON object")
                 response_request = copy.deepcopy(payload)
@@ -1206,6 +1218,12 @@ def make_handler(
                     namespace_map = None
                     tool_name_map = None
                     search_map = None
+                    if config.client_profile == "codex" and protocol == Protocol.RESPONSES:
+                        payload = clean_codex_request(
+                            payload, config.upstream_protocol, search=config.client_tool_search == "function"
+                        )
+                    elif config.client_profile == "claude" and protocol == Protocol.MESSAGES:
+                        payload = prepare_claude_request(payload, config.upstream_protocol)
                     if protocol == Protocol.RESPONSES and config.client_tool_search == "function":
                         search_map = ClientToolSearchMap()
                         payload = search_map.prepare(payload)
@@ -1239,8 +1257,6 @@ def make_handler(
                             and payload.get("max_output_tokens") is not None
                         ):
                             response_request["max_output_tokens"] = payload["max_output_tokens"]
-                    elif config.client_profile == "claude" and protocol == Protocol.MESSAGES:
-                        payload = prepare_claude_request(payload)
                     payload, effective_choice, effective_parallel = normalize_tool_policy(payload, protocol)
                     if protocol == Protocol.RESPONSES:
                         response_request["tools"] = logical_tools
@@ -1469,6 +1485,18 @@ def make_handler(
             )
             request = Request(upstream_url, data=data, headers=headers, method="POST")
 
+            def lenient_decoder() -> LenientDecoder | None:
+                if config.client_profile == "strict" or text_logprobs:
+                    return None
+                return LenientDecoder(
+                    config.upstream_protocol,
+                    public_reasoning=config.public_reasoning,
+                    omit_reasoning=config.reasoning_output == "omit",
+                    model=str(outbound.get("model") or ""),
+                    tool_names=[name for _, name in tool_policy.allowed] if tool_policy is not None else (),
+                    used_call_ids=conversation_call_ids(response_request, outbound),
+                )
+
             def restore_response(result: dict[str, Any]) -> dict[str, Any]:
                 if tool_name_map is not None:
                     result = tool_name_map.restore(result, protocol)
@@ -1558,9 +1586,10 @@ def make_handler(
                             config.upstream_protocol,
                             protocol,
                             transform,
-                            tool_name_map.decode if tool_name_map is not None else None,
-                            budget,
-                            delta_fn,
+                            decoder=lenient_decoder() if protocol != config.upstream_protocol else None,
+                            tool_name_transform=tool_name_map.decode if tool_name_map is not None else None,
+                            budget=budget,
+                            delta_transform=delta_fn,
                             tool_policy=tool_policy,
                             text_logprobs=text_logprobs,
                             max_top_logprobs=outbound.get("top_logprobs") if text_logprobs else None,
@@ -1592,9 +1621,15 @@ def make_handler(
                             config.upstream_base_url, config.upstream_protocol, outbound.get("model"), result
                         )
                     if protocol != config.upstream_protocol:
+                        answer_protocol = config.upstream_protocol
+                        custom = any(kind == "custom" for kind, _ in tool_policy.allowed) if tool_policy else False
+                        decoder = None if custom else lenient_decoder()
+                        if decoder is not None:
+                            result = portable_answer(result, decoder)
+                            answer_protocol = Protocol.CHAT
                         result = convert_response(
                             result,
-                            config.upstream_protocol,
+                            answer_protocol,
                             protocol,
                             public_reasoning=config.public_reasoning,
                             text_logprobs=text_logprobs,

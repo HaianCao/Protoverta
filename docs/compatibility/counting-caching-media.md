@@ -93,7 +93,7 @@ translation requires its own verified contract before changing that launcher fla
 | Compaction/encrypted items targeting Chat/Messages | Rejected | Opaque state cannot be reconstructed as text or signed thinking |
 | Custom tool JSON | Existing Chat ↔ Responses mapping | Messages grammar semantics and undocumented Chat custom SSE remain rejected |
 
-PDF base64 length is bounded to 8 MiB (gateway JSON body limits also apply).
+PDF base64 length is bounded to 32 MiB (gateway JSON body limits also apply).
 User content and tool results can carry portable PDFs; input ordering is retained.
 `documents`, `compaction`, `audio`, `video` and `hosted_tools` are independent capability features; a text/image
 test does not certify them. No new provider was certified by local fixtures.

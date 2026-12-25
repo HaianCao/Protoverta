@@ -482,9 +482,7 @@ def test_responses_rejects_unsupported_content_metadata(kind, part):
     )
     with pytest.raises(
         StreamError,
-        match="refusal cannot be preserved"
-        if part.get("type") == "refusal"
-        else "unsupported Responses content part metadata",
+        match="declined to answer" if part.get("type") == "refusal" else "unsupported Responses content part metadata",
     ):
         decoder.feed(responses(kind, 2, output_index=0, content_index=0, item_id="msg_1", part=part))
 

@@ -8,7 +8,8 @@ import json
 import pytest
 
 from protoverta import StreamTranscoder, convert_request, convert_response
-from protoverta.profiles import prepare_claude_request, prepare_codex_request
+from protoverta.cli_requests import prepare_claude_request
+from protoverta.profiles import prepare_codex_request
 from protoverta.sse import SSEParser, encode_sse
 from protoverta.streaming import StreamError
 

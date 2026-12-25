@@ -46,8 +46,10 @@ class StreamEncoder:
         public_reasoning: bool = False,
         request_context: dict[str, Any] | None = None,
         text_logprobs: bool = False,
+        check_arguments: bool = True,
     ) -> None:
         self.protocol = Protocol(protocol)
+        self.check_arguments = check_arguments
         if not isinstance(public_reasoning, bool):
             raise TypeError("public_reasoning must be a boolean")
         self.public_reasoning = public_reasoning
@@ -551,7 +553,11 @@ class StreamEncoder:
     def _tool_end(self, delta: Delta) -> list[SSEEvent]:
         tool = self.tools[delta.position]
         truncated = delta.reason == "length"
-        if tool["tool_type"] != "custom" and not (truncated and tool["tool_type"] == "function"):
+        if (
+            self.check_arguments
+            and tool["tool_type"] != "custom"
+            and not (truncated and tool["tool_type"] == "function")
+        ):
             try:
                 _arguments(tool["arguments"], "tool arguments")
             except ConversionError as exc:

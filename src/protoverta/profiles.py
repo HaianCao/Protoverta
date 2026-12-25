@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from .cli_requests import portable_effort
 from .core import ConversionError, Protocol
 from .formats import decode_output_format
 
@@ -31,97 +32,6 @@ def _blank_assistant_message(item: dict[str, Any]) -> bool:
         and block.get("logprobs") in (None, [])
         for block in content
     )
-
-
-def _portable_effort(effort: Any) -> Any:
-    """Clamp a CLI-only effort level to the nearest one every protocol defines.
-
-    The user picks these inside the running CLI, where a rejected request
-    would only repeat until they guess the reason.
-    """
-    return {"minimal": "low", "xhigh": "high", "max": "high"}.get(effort, effort) if isinstance(effort, str) else effort
-
-
-def prepare_claude_request(body: dict[str, Any]) -> dict[str, Any]:
-    """Opt-in text/function policy, never a silent thinking/feature downgrade.
-
-    Cache hints and client telemetry are deliberately not forwarded across
-    providers. Structural tool-result errors become explicitly labelled text.
-    Thinking blocks in resumed history are signed for the model that wrote them,
-    so they are left out, as in any other cross-model replay.
-    The launcher must disable thinking and experimental features before sending.
-    """
-    result = copy.deepcopy(body)
-    if "metadata" in result:
-        if not isinstance(result["metadata"], dict):
-            raise ConversionError("Claude metadata must be an object")
-        result.pop("metadata")
-    if "thinking" in result and result.pop("thinking") != {"type": "disabled"}:
-        raise ConversionError("Claude cross-protocol gateway requires thinking disabled")
-
-    def strip_cache(value: Any) -> None:
-        if not isinstance(value, dict) or "cache_control" not in value:
-            return
-        hint = value.pop("cache_control")
-        if (
-            not isinstance(hint, dict)
-            or hint.get("type") != "ephemeral"
-            or set(hint) - {"type", "ttl"}
-            or hint.get("ttl", "5m") not in ("5m", "1h")
-        ):
-            raise ConversionError("unsupported Claude cache hint")
-
-    def content(blocks: Any) -> None:
-        if not isinstance(blocks, list):
-            return
-        for block in blocks:
-            strip_cache(block)
-            if isinstance(block, dict) and block.get("type") == "tool_result":
-                content(block.get("content"))
-                if block.get("is_error") is True:
-                    value = block.get("content", "")
-                    prefix = "[Tool execution error]\n"
-                    if isinstance(value, str):
-                        block["content"] = prefix + value
-                    elif isinstance(value, list):
-                        block["content"] = [{"type": "text", "text": prefix}, *value]
-                    block.pop("is_error")
-
-    content(result.get("system"))
-    messages = result.get("messages")
-    if isinstance(messages, list):
-        result["messages"] = [message for message in map(_without_thinking, messages) if message is not None]
-        for message in result["messages"]:
-            strip_cache(message)
-            if isinstance(message, dict):
-                content(message.get("content"))
-    if isinstance(result.get("output_config"), dict) and "effort" in result["output_config"]:
-        result["output_config"]["effort"] = _portable_effort(result["output_config"]["effort"])
-    for tool in result.get("tools", []) if isinstance(result.get("tools"), list) else []:
-        strip_cache(tool)
-        if isinstance(tool, dict):
-            for key in ("strict", "defer_loading"):
-                if tool.get(key) is False:
-                    tool.pop(key)
-    return result
-
-
-def _without_thinking(message: Any) -> Any:
-    """The message minus its thinking blocks; None when nothing else was in it."""
-    if (
-        not isinstance(message, dict)
-        or message.get("role") != "assistant"
-        or not isinstance(message.get("content"), list)
-    ):
-        return message
-    kept = [
-        block
-        for block in message["content"]
-        if not (isinstance(block, dict) and block.get("type") in ("thinking", "redacted_thinking"))
-    ]
-    if len(kept) == len(message["content"]):
-        return message
-    return {**message, "content": kept} if kept else None
 
 
 def _opaque_reasoning(item: Any, public_reasoning: bool) -> bool:
@@ -295,7 +205,7 @@ def prepare_codex_request(
             raise ConversionError("Codex gateway requires model_reasoning_summary='none'")
         reasoning.pop("summary", None)
         if "effort" in reasoning:
-            reasoning["effort"] = _portable_effort(reasoning["effort"])
+            reasoning["effort"] = portable_effort(reasoning["effort"]) or reasoning["effort"]
         if not reasoning:
             result.pop("reasoning")
     if result.get("text") == {"format": {"type": "text"}}:

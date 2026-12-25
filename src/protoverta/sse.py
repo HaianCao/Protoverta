@@ -22,11 +22,11 @@ class SSEEvent:
 class SSEParser:
     """Incremental server-sent-events parser; feed it arbitrary byte chunks and receive complete events."""
 
-    def __init__(self, *, max_event_chars: int = 1_000_000) -> None:
+    def __init__(self, *, max_event_chars: int = 1_000_000, errors: str = "strict") -> None:
         if max_event_chars <= 0:
             raise ValueError("max_event_chars must be positive")
         self._max_event_chars = max_event_chars
-        self._decoder = codecs.getincrementaldecoder("utf-8")("strict")
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors)
         self._line = ""
         self._pending_cr = False
         self._event_type = ""
