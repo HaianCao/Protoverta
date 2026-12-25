@@ -42,6 +42,7 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   `goals__get_goal`.
 - A used-up daily, weekly or monthly allowance (HTTP 429) is reported at once.
   It was retried for ten minutes or longer while the CLI showed nothing.
+- "Invalid API parameter" (Z.AI) is no longer retried.
 - With a client profile, one item a provider cannot read no longer blocks a
   Claude Code or Codex conversation for good. This happened after switching
   providers (web search results, citations, generated pictures), after a broken

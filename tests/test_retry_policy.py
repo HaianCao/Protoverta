@@ -49,6 +49,11 @@ OPENROUTER_MESSAGES_400 = {
         (422, {"error": {"message": "input rejected by content safety screening"}}, "content_policy"),
         (503, {"error": {"message": "content safety screening is temporarily unavailable"}}, "overloaded"),
         (400, NIM_REQUIRED, "invalid_request"),
+        (
+            400,
+            {"error": {"message": "[1210][Invalid API parameter, please check the documentation.]"}},
+            "invalid_request",
+        ),
         (400, OPENROUTER_MESSAGES_400, "invalid_request"),
         (429, {"error": {"message": "too many tokens per minute"}}, "rate_limit"),
         (

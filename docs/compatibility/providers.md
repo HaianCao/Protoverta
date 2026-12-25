@@ -84,6 +84,20 @@ output the client cannot represent is omitted, never fabricated.
   - Free (`:free`) models are rate limited by OpenRouter; expect HTTP 429 with
     `Retry-After` under load.
 
+## Z.AI (api.z.ai)
+
+- **Endpoints:** Messages at `https://api.z.ai/api/anthropic`, Chat Completions at
+  `https://api.z.ai/api/paas/v4`. There is no Responses endpoint.
+- **Free models:** `glm-4.5-flash` and `glm-4.7-flash`. The model list omits both,
+  so type the ID. `glm-5.3-flash` is paid.
+- **Recommended:** ClaudApter with `messages`, CodexApter with `chat` in gateway mode.
+- **Limits:**
+  - On 2026-12-25 `glm-4.7-flash` refused 18 of 24 small requests as overloaded
+    (code 1305); `glm-4.5-flash` accepted all 12.
+  - The Messages endpoint refuses `tool_reference` blocks with "Invalid API
+    parameter" (code 1210), so keep Claude Code's tool search off. ClaudApter
+    does this by default after 0.3.1.
+
 ## Kilo Gateway (ai-gateway.kilo.ai)
 
 - **Endpoints:** `https://ai-gateway.kilo.ai/api/v1` serves Chat Completions,
