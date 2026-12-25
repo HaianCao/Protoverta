@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import io
 import json
 import math
@@ -10,6 +11,7 @@ import secrets
 import socket
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -67,6 +69,7 @@ from .stream_writer import StreamHeartbeatWriter
 from .streaming import (
     Delta,
     DeltaTransform,
+    EmptyAnswerError,
     StreamError,
     UnsupportedReasoningError,
     UnsupportedStreamFeatureError,
@@ -496,6 +499,7 @@ def make_handler(
     route_session_id = secrets.token_hex(16)
     retry_policy = config.retry_policy if config.retry_policy is not None and config.retry_policy.enabled else None
     retry_state = RetryState()
+    empty_answers: deque[bytes] = deque(maxlen=64)
     adapter = RequestAdapter(config.upstream_protocol, config.retry_log) if config.adapt_requests else None
     shared_admission = (
         SharedAdmission(
@@ -842,7 +846,11 @@ def make_handler(
                     if isinstance(exc, UnsupportedStreamFeatureError)
                     else None
                 )
-                detail = str(exc) if config.client_profile != "strict" and type(exc) is StreamError else ""
+                detail = (
+                    str(exc)
+                    if config.client_profile != "strict" and type(exc) in (StreamError, EmptyAnswerError)
+                    else ""
+                )
                 message = f"upstream stream error: {detail or type(exc).__name__}"
                 if isinstance(exc, UnsupportedReasoningError):
                     hint = (
@@ -895,7 +903,10 @@ def make_handler(
                         self._json(
                             failure.status,
                             payload,
-                            {"x-should-retry": "false"}
+                            # Asking again may help, and a second empty answer is accepted.
+                            {"x-should-retry": "true"}
+                            if isinstance(exc, EmptyAnswerError)
+                            else {"x-should-retry": "false"}
                             if policy_violation
                             or unsupported
                             or limited
@@ -1494,12 +1505,27 @@ def make_handler(
             def lenient_decoder() -> LenientDecoder | None:
                 if config.client_profile == "strict" or text_logprobs:
                     return None
+                # Asked again after an empty answer, the model may really have nothing to add.
+                history = outbound.get("messages") or outbound.get("input")
+                # The last entry and the length identify it; a CLI may vary its system prompt.
+                asked = [outbound.get("model"), len(history), history[-1:]] if isinstance(history, list) else history
+                question = hashlib.sha256(encode_json(asked)).digest()
+                names = [] if tool_policy is None or tool_policy.choice == "none" else tool_policy.allowed
+                schemas: dict[str, Any] = {}
+                for tool in outbound.get("tools") or []:
+                    definition = tool.get("function") if config.upstream_protocol == Protocol.CHAT else tool
+                    if isinstance(definition, dict):
+                        schema = definition.get("parameters", definition.get("input_schema"))
+                        schemas[str(definition.get("name"))] = schema
                 return LenientDecoder(
                     config.upstream_protocol,
                     public_reasoning=config.public_reasoning,
                     omit_reasoning=config.reasoning_output == "omit",
                     model=str(outbound.get("model") or ""),
-                    tool_names=[name for _, name in tool_policy.allowed] if tool_policy is not None else (),
+                    tool_names=[name for _, name in names],
+                    tool_schemas=schemas,
+                    allow_empty=question in empty_answers,
+                    on_empty=lambda: empty_answers.append(question),
                     used_call_ids=conversation_call_ids(response_request, outbound),
                 )
 

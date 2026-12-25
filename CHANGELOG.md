@@ -15,6 +15,10 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   other HTTP clients.
 
 ### Fixed
+- Models took the result of one parallel tool call for that of another, so they
+  confused files without any error. Claude Code lists results as they finish, and
+  many models go by position instead of the call ID. Client profiles and
+  `RequestAdapter` now put the results in the order of the calls.
 - A request refused by NVIDIA's content safety screening is reported at once. It
   was sent again up to ten times, so the client seemed to hang for minutes.
 - Requests to providers now carry the name `Protoverta/<version>`. Several
@@ -31,6 +35,16 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 - With a client profile, a call to an unknown tool, or several calls at once when
   the client asked for one, no longer cuts the answer off. Claude Code and Codex
   answer such calls themselves, so the model can correct itself.
+- With a client profile, translated routes no longer stop the work when a model
+  makes one of these mistakes:
+  - A tool call written into the answer as text becomes a real call. It is read
+    by its notation, only when it names a declared tool, is complete and ends
+    the answer; anything else stays text.
+  - An empty answer is reported so that the client asks again. A second empty
+    answer to the same question is accepted.
+  - A call without a name, or a missing required call, goes to the client.
+  - Reasoning written as `<think>...</think>` before the answer is treated as
+    reasoning.
 - One picture in a Codex conversation blocked every later request to a Messages
   provider, because of a resolution hint that Messages does not have.
 - Errors that a router reports as "Provider returned error" now include the

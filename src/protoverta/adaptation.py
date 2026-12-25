@@ -12,6 +12,9 @@ and models would always be behind. This module needs none:
 3. If it works, later requests put the optional parts back one at a time. A part
    that is refused again stays out for this model; the others are used normally.
 
+Apart from that, tool results are put in the order of their calls
+(:mod:`protoverta.tool_order`).
+
 What was left out is written to the retry log. Nothing is remembered on disk,
 so a provider that improves is used fully by the next session.
 """
@@ -29,11 +32,13 @@ from urllib.request import Request
 from .cli_requests import _as_json, _claude_blocks, _dicts, _note, _text
 from .core import Protocol
 from .error_classes import classify, error_detail
+from .tool_order import order_tool_results
 
 Body = dict[str, Any]
 
 _NOT_ABOUT_THE_REQUEST = frozenset({"auth", "billing", "content_policy", "backend_mismatch", "rate_limit"})
 _NOT_SUPPORTED = re.compile(r"support|not allowed|not permitted|unknown|unrecogni[sz]ed|invalid")
+_RESULT_FIELD = {Protocol.CHAT: b'"tool_call_id"', Protocol.MESSAGES: b'"tool_use_id"', Protocol.RESPONSES: b'_output"'}
 _JSON_ONLY = "Answer with JSON only, following this JSON schema:\n"
 _NO_PICTURE = "[A picture or file was left out: this model or provider does not accept it]"
 
@@ -487,6 +492,10 @@ class AdaptedRequest:
         self._trial: str | None = None
         self._stage = 0
         self._reason = ""
+        if raw.count(_RESULT_FIELD[adapter.protocol]) > 1:
+            body = self._decode()
+            if body is not None and order_tool_results(body, adapter.protocol):
+                self.data = self._raw = json.dumps(body, ensure_ascii=False).encode("utf-8", "replace")
         if adapter.models:
             self._apply_what_is_known()
 

@@ -30,6 +30,10 @@ class StreamError(ValueError):
     """Malformed, unsupported, or prematurely terminated upstream stream."""
 
 
+class EmptyAnswerError(StreamError):
+    """The model ended its answer without text and without a tool call."""
+
+
 class UnsupportedStreamFeatureError(StreamError):
     """Known, unrepresentable semantics; not a malformed upstream event."""
 

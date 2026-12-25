@@ -7,6 +7,8 @@ that do not change the answer: extra fields and events, citations, unknown
 finish reasons, missing or repeated call IDs. The decoder here keeps the text,
 the tool calls and the usage, and leaves the rest out.
 
+Tool calls a model wrote as text become calls again (:mod:`protoverta.text_calls`).
+
 It never invents an answer: a stream that stops early, an error the provider
 reports and a filtered answer are still failures. Tool input that is not valid
 JSON is passed on unchanged, because both CLIs report it to the model, which
@@ -18,7 +20,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +31,7 @@ from .json_wire import decode_json
 from .sse import SSEEvent
 from .streaming import (
     Delta,
+    EmptyAnswerError,
     StreamDecoder,
     StreamError,
     UnsupportedReasoningError,
@@ -38,10 +41,13 @@ from .streaming import (
     _reported_error,
     _Tool,
 )
+from .text_calls import LeadingThoughts, TextCalls
 
 _TRUNCATED = frozenset({"length", "max_tokens", "max_output_tokens", "model_length", "model_context_window_exceeded"})
 _FILTERED = frozenset({"content_filter", "content_filtered", "safety", "recitation", "prohibited_content"})
 _FAILED = frozenset({"error", "abort", "aborted", "cancelled", "failed", "insufficient_system_resource"})
+#: Stands in for a missing name, which the APIs do not allow.
+_NO_NAME = "unnamed_tool"
 _CALL_PREFIX = re.compile(r"^(?:functions?|tools?)[.:]")
 _CALL_SUFFIX = re.compile(r"(?:<\||:\d+$).*", re.DOTALL)
 
@@ -103,6 +109,10 @@ class LenientDecoder(StreamDecoder):
     ``tool_names`` are the tools the request declared. ``used_call_ids`` are the
     IDs already in the conversation: some servers number the calls of every
     answer from zero, and a repeated ID would make the next request invalid.
+    ``tool_schemas`` are the declared input schemas by tool name.
+
+    An answer without text and without a call is an error, so that the CLI asks
+    again. ``allow_empty`` accepts it; ``on_empty`` is told about each refusal.
     """
 
     def __init__(
@@ -114,6 +124,9 @@ class LenientDecoder(StreamDecoder):
         model: str = "",
         tool_names: Iterable[str] = (),
         used_call_ids: Iterable[str] = (),
+        tool_schemas: Mapping[str, Any] | None = None,
+        allow_empty: bool = False,
+        on_empty: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(protocol, public_reasoning=public_reasoning, omit_reasoning=omit_reasoning)
         self.requested_model = model
@@ -130,6 +143,10 @@ class LenientDecoder(StreamDecoder):
         #: Text already sent per Responses (output, content) index.
         self.sent: dict[tuple[int, int], str] = {}
         self.latest = 0
+        self.allow_empty = allow_empty
+        self.on_empty = on_empty
+        self.text_calls = TextCalls(self._declared, tool_schemas or {}) if self.tool_names else None
+        self.thoughts = LeadingThoughts() if public_reasoning or omit_reasoning else None
 
     def feed(self, event: SSEEvent) -> list[Delta]:
         if self.ended:
@@ -180,6 +197,33 @@ class LenientDecoder(StreamDecoder):
             self.raw_usage = previous
 
     def _say(self, text: str) -> list[Delta]:
+        """Answer text, after reasoning and tool calls written into it are set apart."""
+        deltas: list[Delta] = []
+        if self.thoughts is not None and text:
+            thought, text = self.thoughts.feed(text)
+            deltas = self._think(thought) if thought.strip() else []
+        if self.text_calls is not None and text:
+            text = self.text_calls.feed(text)
+        return deltas + self._write(text)
+
+    def _release(self) -> list[Delta]:
+        """Show held text that turned out to be ordinary."""
+        text = self.thoughts.release() if self.thoughts is not None else ""
+        if self.text_calls is not None:
+            text = self.text_calls.release() + text
+        return self._write(text)
+
+    def _written_calls(self) -> list[Delta]:
+        """Turn calls at the end of the answer text into real ones."""
+        if self.text_calls is None or self.saw_tool or self.reason == "length":
+            return []
+        deltas: list[Delta] = []
+        for name, arguments in self.text_calls.finish():
+            index = max(self.tools, default=-1) + 1
+            deltas += self._open(index, name, None) + self._argue(index, arguments)
+        return deltas
+
+    def _write(self, text: str) -> list[Delta]:
         """Text, without blocks that would hold only whitespace.
 
         Models often put line breaks around tool calls. As a block of its own
@@ -202,18 +246,21 @@ class LenientDecoder(StreamDecoder):
             return []
         return [Delta("reasoning_text", text=text)]
 
-    def _tool_name(self, value: Any) -> str:
+    def _declared(self, name: str) -> str | None:
         """The declared tool a model meant by ``functions.Read`` or ``read``."""
-        name = value.strip() if isinstance(value, str) else ""
-        if not name:
-            raise StreamError("tool call without a name")
+        name = name.strip()
         if name in self.tool_names:
             return name
         bare = _CALL_SUFFIX.sub("", _CALL_PREFIX.sub("", name)).strip()
         if bare in self.tool_names:
             return bare
         similar = [known for known in self.tool_names if known.casefold() == bare.casefold()]
-        return similar[0] if len(similar) == 1 else name
+        return similar[0] if len(similar) == 1 else None
+
+    def _tool_name(self, value: Any) -> str:
+        """A name the CLI can answer; it tells the model when no such tool exists."""
+        name = value.strip() if isinstance(value, str) else ""
+        return self._declared(name) or name or _NO_NAME
 
     def _call_id(self, value: Any) -> str:
         call_id = value if isinstance(value, str) and value and value not in self.call_ids else ""
@@ -222,12 +269,13 @@ class LenientDecoder(StreamDecoder):
         return call_id
 
     def _open(self, index: int, name: Any, call_id: Any) -> list[Delta]:
+        held = self._release()
         tool = _Tool(call_id=self._call_id(call_id), name=self._tool_name(name), opened=True)
         self.tools[index] = tool
         self.saw_tool = self.reasoning_closed = True
         self.text_open = False
         self.blank = ""
-        return [Delta("tool_start", index=index, call_id=tool.call_id, name=tool.name)]
+        return [*held, Delta("tool_start", index=index, call_id=tool.call_id, name=tool.name)]
 
     def _argue(self, index: int, text: str) -> list[Delta]:
         tool = self.tools[index]
@@ -276,10 +324,14 @@ class LenientDecoder(StreamDecoder):
         for index, partial in sorted(self.partials.items()):
             deltas += self._open(index, partial.name, partial.call_id) + self._argue(index, partial.arguments)
         self.partials.clear()
+        deltas += self._written_calls() or self._release()
         for index in sorted(self.tools):
             deltas += self._end(index, truncated=self.reason == "length")
-        if self.reason == "tool_calls" and not self.saw_tool and not self.saw_text:
-            raise StreamError("the provider announced a tool call but sent none")
+        if not (self.saw_tool or self.saw_text or self.reason == "length" or self.allow_empty):
+            if self.on_empty is not None:
+                self.on_empty()
+            announced = "announced a tool call but sent none" if self.reason == "tool_calls" else "sent an empty answer"
+            raise EmptyAnswerError(f"the provider {announced}")
         if self.reason != "length":
             self.reason = "tool_calls" if self.saw_tool else "stop"
         self.ended = True

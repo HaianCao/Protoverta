@@ -25,6 +25,7 @@ from typing import Any
 from .core import ConversionError, Protocol, _arguments
 from .errors import UnsupportedFeatureError
 from .formats import _portable_schema
+from .tool_order import order_tool_results
 
 _EFFORTS = {
     "minimal": "low",
@@ -324,6 +325,7 @@ def clean_codex_request(body: dict[str, Any], target: Protocol, *, search: bool 
             result["tools"] = tools
     if isinstance(items, list):
         result["input"] = _codex_items(items, target, custom=custom, search=search)
+        order_tool_results(result, Protocol.RESPONSES)
     choice = result.get("tool_choice")
     names = {tool.get("name") for tool in _dicts(result.get("tools"))}
     if isinstance(choice, dict) and choice.get("namespace") is None and choice.get("name") not in names:
@@ -514,6 +516,7 @@ def prepare_claude_request(body: dict[str, Any], target: Protocol = Protocol.CHA
         result["system"] = _claude_blocks(system)
     if isinstance(result.get("messages"), list):
         result["messages"] = _claude_messages(result["messages"], target)
+        order_tool_results(result, Protocol.MESSAGES)
     if "tools" in result:
         result["tools"] = _claude_tools(result["tools"])
     config = result.pop("output_config", None)

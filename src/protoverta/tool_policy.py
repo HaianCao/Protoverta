@@ -87,6 +87,8 @@ class BoundToolPolicy:
         self.count += 1
 
     def finish(self, *, truncated: bool = False) -> None:
+        if self.client_checks_calls:
+            return  # The CLI knows what to do with an answer that has no call.
         if not truncated and self.count == 0 and (self.choice == "required" or isinstance(self.choice, dict)):
             raise ToolPolicyViolation("upstream completed without the required tool call")
 

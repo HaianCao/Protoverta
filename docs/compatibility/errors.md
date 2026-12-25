@@ -25,7 +25,8 @@ remain upstream-owned and are not rewritten. Keep raw diagnostics disabled and
 never use private conversations as fixtures.
 
 With a client profile and automatic tool choice, a call to an unknown tool or an
-extra parallel call is passed on, because the CLI answers it itself. Other
+extra parallel call is passed on, because the CLI answers it itself. So is an
+answer without a call that the client required. Other
 translated tool-policy violations use `tool_policy_violation` and
 `feature=tool_policy`. Before headers they return 502 with
 `x-should-retry: false`; after visible SSE they emit an error without a success
@@ -146,6 +147,10 @@ therefore keep the text, tool calls and usage of an answer and leave the rest ou
 | Refusal text (Chat, Responses) | Delivered as the answer |
 | Missing or repeated tool call ID, also one used earlier in the conversation | Replaced by a new ID |
 | Tool name such as `functions.Read` or `read` for the declared `Read` | The declared name |
+| Tool call without a name | Named `unnamed_tool`; the CLI tells the model that no such tool exists |
+| Tool call written into the text as `<tool_call>`, `<function=...>`, `<invoke>`, `[TOOL_CALLS]` or special tokens | A real call, if it names a declared tool, is complete and ends the answer; otherwise text |
+| `<think>...</think>` before the answer | Reasoning |
+| No text and no call | 502 with `x-should-retry: true`; accepted when the same question gets another empty answer |
 | Tool input that is an object, encoded twice, or not valid JSON | Object text; decoded once; passed on, and the CLI reports it to the model |
 | Missing text or tool deltas in Responses, no `sequence_number` | Read from the completed items; items without `output_item.added` also pass same-protocol routes |
 | A complete JSON body although a stream was requested | Converted to a stream |
@@ -155,7 +160,7 @@ a Messages `refusal` still fail, with the reason in the message.
 
 In requests, the profile leaves out hints and provider-hosted tools, turns
 unreadable history items into text, gives repeated call IDs unique ones, and
-pairs every call with a result. Codex compaction state and stored responses
+pairs every call with a result, in the order of the calls. Codex compaction state and stored responses
 belong to one provider and are still refused. So is Anthropic's `web_search`.
 
 Live route-doctor checks (`--allow-live`) record the resulting outcome, so the
