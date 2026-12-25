@@ -114,7 +114,13 @@ output the client cannot represent is omitted, never fabricated.
 - **Endpoints:** `https://tokenharbor.ai/v1` serves Chat Completions,
   Responses and Messages (all three checked on 2026-11-07). Bearer
   authentication.
-- **Tested model:** `deepseek-v4.1-flash:free`.
+- **Tested model:** `deepseek-v4.1-flash:free`. On 2026-12-25 every client API
+  was converted to every provider API with it, `mimo-v2.5:free` and
+  `mimo-v2.6-flash:free` (nine pairs, streamed and whole, with a tool call and its
+  result).
+- **Not recommended:** `mimo-v2.6-flash:free` for long sessions. It sometimes
+  ends a turn after thinking only, or prints fragments such as `<think>` or
+  `</parameter>`, also in Direct mode where nothing is converted.
 - **Recommended:** gateway mode with any of the three protocols, automatic
   reasoning. Live two-tool loops pass for Claude Code on Chat, Responses and
   Messages, and for Codex on Chat, Responses and Messages.
