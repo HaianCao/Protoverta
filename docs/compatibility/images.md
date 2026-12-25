@@ -35,8 +35,11 @@ a `/models` listing alone is not evidence that vision works.
 
 Image-bearing tool results now map between Messages and Responses, preserving
 call IDs, tool-result ownership, text/image ordering and URL/base64 references.
-Their input conversion is shared by JSON and SSE requests. Chat targets still
-reject them: relocating tool images into user messages is not a strict mapping.
+Their input conversion is shared by JSON and SSE requests. A Chat tool message
+holds text only, so strict conversion to Chat rejects them. The `codex` and
+`claude` client profiles instead attach the image, labelled with its call ID, to
+the user message after the complete run of tool results; the tool message says so.
+In Python this is `convert_request(..., arrange_history=True)`.
 Image detail selectors and provider-owned file IDs retain the restrictions above.
 Capability records distinguish `image_tool_results` from ordinary `images`.
 See [OpenAI function outputs](https://developers.openai.com/api/docs/guides/function-calling).

@@ -48,20 +48,20 @@ Translated request history requires nonempty tool call/result identities and at
 most one result per call. Opaque IDs are not normalized; parallel results may
 arrive in a different order from their calls. Native passthrough is unchanged.
 For Messages SSE, an explicit initial `input: {}` followed by no argument tokens
-is preserved as `{}` at block closure. Missing/non-object input, whitespace-only
-or malformed argument JSON is rejected; empty Chat argument strings are not
-repaired. Chat/Responses targets reject nonempty text after a tool call in both
-JSON and SSE to preserve the existing strict ordering subset. Empty text deltas
+is preserved as `{}` at block closure. Missing/non-object input and malformed
+argument JSON are rejected; an empty, blank or null argument string means no
+parameters and becomes `{}`. Chat targets reject nonempty text after a tool call
+in both JSON and SSE, because Chat has no place for it; the client profiles move
+such text before the call in replayed history. Responses keeps the order. Empty text deltas
 carry no content and do not create post-tool items. Chat SSE choice indices must be
 exact integer zero, including repeated-choice usage postludes.
 
 Translated requests involving Messages require temperature in 0–1; Chat ↔
 Responses retains 0–2. Model/API-version restrictions may be narrower and are
 not inferred, rescaled or silently removed. Native passthrough is unchanged.
-Chat measured usage is accepted once on a finishing choice, an empty-choice tail,
-or the supported repeated-choice postlude. Duplicate/conflicting reports fail;
-nonnull usage before a finishing choice is explicitly unsupported. Null usage
-placeholders do not prevent later measurements.
+Chat usage may arrive cumulatively with every chunk, on the finishing choice, in
+an empty-choice tail or in a repeated-choice postlude; the last report is the
+total. Cache or reasoning subtotals larger than their total are omitted.
 
 Doctor uses the configured public-reasoning policy when decoding both JSON and
 SSE probe results. Enabling unsigned Chat/Responses reasoning does not certify a

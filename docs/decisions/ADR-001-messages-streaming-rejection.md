@@ -15,7 +15,8 @@ therefore prevents an exact incremental mapping, but not a useful opt-in bridge.
 - Explicit `"deferred"` mode emits zero provisional initial usage and replaces it
   with measured final usage, including cache breakdowns when supplied. Zero is
   a compatibility placeholder, not a tokenizer measurement.
-- Final measured input and output usage are mandatory. Missing usage, malformed
+- A provider that reports no usage at all leaves the zero placeholder standing;
+  a complete answer is not discarded over missing accounting. Malformed
   arguments, upstream errors and premature EOF never emit successful completion.
 - Text is incremental. Overlapping function calls are serialized in first-start
   order with bounded pending-block buffering, preserving IDs and arguments.
@@ -24,8 +25,8 @@ therefore prevents an exact incremental mapping, but not a useful opt-in bridge.
 - Claude client compatibility is a separate opt-in profile. Telemetry/cache hints
   are omitted, tool-result errors become labelled text, and the launcher disables
   thinking and unsupported experimental capabilities for translated sessions.
-  Non-equivalent thinking/signature, hosted-tool and opaque compaction payloads
-  remain errors. Images and inline PDF inputs have explicit supported subsets;
+  Thinking blocks in replayed history are left out; hosted-tool and opaque
+  compaction payloads remain errors. Images and inline PDF inputs have explicit supported subsets;
   see [images](../compatibility/images.md) and
   [counting, caching and media](../compatibility/counting-caching-media.md).
   Unsupported media still fails explicitly. Native Messages keeps its original payloads.

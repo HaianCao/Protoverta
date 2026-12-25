@@ -5,6 +5,29 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 0.3.0 were previews (`0.3.0aN`). The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+- Translated routes failed whole answers over harmless provider deviations:
+  null or empty tool fields, calls without parameters, missing or repeated tool
+  indexes, a `finish_reason` that disagrees with the output, cumulative or missing usage,
+  unknown service tiers, Azure's opening chunk, and a missing `[DONE]`.
+- A tool call cut short by the output limit now reaches the client with that
+  stop reason instead of an invalid stream error.
+- With a client profile, one screenshot or PDF from a tool, a remark after a
+  tool call, or thinking from another model no longer blocks every later
+  request of a Chat session.
+- Requests rejected before their body was read (401, 404, 413, 503) could reach
+  Windows clients as a connection reset instead of the error.
+
+### Changed
+- Responses output keeps text that follows a tool call, in order.
+- PDF tool results map between Messages and Responses.
+- The client profiles send effort `xhigh` and `max` as `high`, and `minimal` as `low`.
+- `convert_request(..., arrange_history=True)` and
+  `convert_response(..., messages_usage_policy="deferred")` expose the same
+  policies to library users. Strict conversion is unchanged for history.
+
 ## [0.4.0] - 2026-11-11
 
 Internal restructuring with one user-visible addition (catalog skip mode).

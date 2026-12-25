@@ -73,8 +73,8 @@ gateway establishes and enforces its effective per-request tool policy; see
 omitted values do not invent a sampling setting. Provider/model support remains
 subject to capability checks.
 
-Image-bearing tool results map between Messages and Responses without changing
-their role or call ID. Explicit strict function flags map between Chat and
+Image and PDF tool results map between Messages and Responses without changing
+their role or call ID; for Chat, the client profiles attach them to the next user message. Explicit strict function flags map between Chat and
 Responses. Stop-sequence request controls map between Chat and Messages, but
 matched-stop response metadata remains nonportable; see
 [the exact boundaries](https://github.com/HaianCao/Protoverta/blob/main/docs/compatibility/output-formats.md).
@@ -123,7 +123,7 @@ Responses `reasoning_text` conversion for JSON/SSE and explicit history replay.
 It never turns summaries into raw reasoning, fabricates Messages signatures,
 or migrates encrypted state. See [the reasoning contract](https://github.com/HaianCao/Protoverta/blob/main/docs/compatibility/reasoning.md).
 
-Streaming supports all six directions for text and client-side function calls. Chat/Responses → Messages requires the explicit `--messages-usage-policy deferred` option (or `StreamTranscoder(..., messages_usage_policy="deferred")`). Initial usage is provisionally zero, then corrected with measured usage in `message_delta`; final input and output counts are mandatory. Overlapping tool calls are serialized in first-start order with bounded buffering. The default `strict` policy still rejects these two routes.
+Streaming supports all six directions for text and client-side function calls. Chat/Responses → Messages requires the explicit `--messages-usage-policy deferred` option (or `StreamTranscoder(..., messages_usage_policy="deferred")`). Initial usage is provisionally zero, then corrected with measured usage in `message_delta`; it stays zero when a provider reports none. Overlapping tool calls are serialized in first-start order with bounded buffering. The default `strict` policy still rejects these two routes.
 
 Native streams preserve feature payloads, including thinking/signatures, while validating framing and lifecycle. Successful terminal events are held until upstream EOF is verified. Cross-protocol conversion rejects unsupported content, annotations and interrupted streams. Explicitly requested [text logprobs](https://github.com/HaianCao/Protoverta/blob/main/docs/compatibility/text-logprobs.md) are supported between Chat and Responses; unrequested probability data remains an error. The upstream base URL is the exact API prefix: include `/v1` or another version when required; Protoverta only appends the endpoint suffix. Native upstream API errors and allowed retry headers are preserved.
 
@@ -186,12 +186,17 @@ this does not make every Codex model-switch transcript valid. The library-level
 equivalent is `convert_request(..., messages_mid_system=True)` after capability
 verification. See [the placement rules](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages).
 
-For Claude Code translation, use `--client-profile claude --messages-usage-policy deferred`. Disable thinking, experimental betas, structured output and tool search in the client before sending requests. The profile omits cache hints and client metadata, accepts the SDK's `beta=true` query marker without forwarding it to another protocol, and represents tool-result errors as explicitly labelled text. Thinking/signature blocks, compaction and hosted tools remain unsupported. Native Messages does not apply this profile's rewriting. See [the streaming policy decision](https://github.com/HaianCao/Protoverta/blob/main/docs/decisions/ADR-001-messages-streaming-rejection.md).
+For Claude Code translation, use `--client-profile claude --messages-usage-policy deferred`. Disable thinking, experimental betas, structured output and tool search in the client before sending requests. The profile omits cache hints, client metadata and thinking blocks from earlier turns, maps effort above `high` to `high`, accepts the SDK's `beta=true` query marker without forwarding it to another protocol, and represents tool-result errors as explicitly labelled text. Compaction and hosted tools remain unsupported. Native Messages does not apply this profile's rewriting. See [the streaming policy decision](https://github.com/HaianCao/Protoverta/blob/main/docs/decisions/ADR-001-messages-streaming-rejection.md).
 
 The Codex profile also omits validated whitespace-only assistant placeholders
-between a function call and its result when targeting Chat. Meaningful post-call
-text, annotations and unknown fields are not discarded; strict conversion without
-this client profile remains unchanged.
+between a function call and its result when targeting Chat, and reasoning items
+only their own provider can read. Meaningful post-call text moves before the call,
+where Chat can hold it; annotations and unknown fields are not discarded. Strict
+conversion without this client profile keeps rejecting such history.
+
+Many OpenAI-compatible servers deviate harmlessly from the Chat contract. See
+[which variants are normalized](https://github.com/HaianCao/Protoverta/blob/main/docs/compatibility/errors.md)
+and which still fail.
 
 ## Contributing
 

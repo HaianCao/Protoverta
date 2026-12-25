@@ -7,17 +7,16 @@ this field from a request, operator profile, model catalog, or an assumed
 
 This output-only contract accepts the common Chat/Responses values `auto`,
 `default`, `flex`, `scale`, `priority`, and `fast`, preserving the exact reported
-value. Unknown vendor values, nonstrings and protocol-specific values such as
-Responses `ultrafast` fail the bounded portable contract rather than being
-renamed. A reported value is provider metadata, not independent billing proof.
+value. Unknown vendor values (Groq's `on_demand`), nonstrings and
+protocol-specific values such as Responses `ultrafast` are left out rather than
+renamed; they never invalidate the answer they came with. A reported value is provider metadata, not independent billing proof.
 
 Completed JSON copies this observation to generated Chat/Responses output.
 For streaming, Protoverta emits it only on terminal output (and the Chat usage
 postlude), after the source has finished. Earlier generated snapshots omit it.
 This avoids presenting a Responses created snapshot's requested/provisional tier
 as the final serving mode. Chat can report the tier in an early chunk or a late
-usage chunk; repeated nonnull values must agree. Conflicts or invalid values
-fail without a fabricated successful terminal event.
+usage chunk; the last recognized value describes the finished response.
 
 Messages has no equivalent field under this contract. Translated Messages
 output does not advertise an OpenAI serving tier; its native fields and native

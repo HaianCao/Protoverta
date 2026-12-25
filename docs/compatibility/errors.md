@@ -105,17 +105,29 @@ bounded, secret-redacted message with the provider's status (see
 [reasoning](reasoning.md#provider-errors-inside-a-stream)); malformed streams remain
 `invalid_stream`.
 
-### Chat stream variants that translated routes reject
+### Chat variants on translated routes
 
-These are deliberate strict-contract failures, observed or documented for some
-OpenAI-compatible servers. Use a native route or a provider that follows the
-OpenAI streaming contract, or choose that provider's Responses endpoint:
+Many OpenAI-compatible servers deviate from the Chat contract. Deviations that
+lose no information are normalized; see `protoverta.chat_compat`:
 
 | Variant | Result |
 | --- | --- |
-| First chunk with `object: ""`, empty `choices` and `prompt_filter_results` (Azure OpenAI content-filter preamble) | `invalid_stream` ("invalid Chat chunk object") |
+| Opening chunk without choices or model (Azure OpenAI content-filter preamble), missing `object` | Ignored |
+| Optional field, tool `id`, `type`, `name` or `arguments` sent as `null` or empty | Same as omitted |
+| Tool deltas without `index`, or parallel calls all sent as index 0 | Told apart by call ID |
+| `finish_reason` `stop` with a tool call, or `tool_calls` with text but no call | The actual output decides |
+| Tool call cut short by the output limit in a stream | Delivered, with the output-limit stop reason |
+| No `[DONE]` after `finish_reason` | Complete |
+| No usage | Responses omits it; `deferred` Messages output reports zero |
+
+Deviations that carry data the target cannot hold, or leave the answer
+incomplete, still fail:
+
+| Variant | Result |
+| --- | --- |
 | `finish_reason` other than `stop`, `tool_calls`, `length` (e.g. `eos`); `content_filter` | `invalid_stream`; `content_filter` is `policy_refusal` |
-| No terminal `[DONE]`, or no final usage when `stream_options.include_usage` is requested for a Messages client | `invalid_stream` ("stream ended before its terminal event"); Messages clients need measured final usage |
+| Stream ends before any `finish_reason` | `invalid_stream` ("stream ended before its terminal event") |
+| Text or tool data after `finish_reason` | `invalid_stream` |
 | `function_call`/`audio` with a non-null value | `invalid_stream`; explicit `null` is treated as omitted |
 
 Live route-doctor checks (`--allow-live`) record the resulting outcome, so the
