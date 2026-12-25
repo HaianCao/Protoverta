@@ -15,6 +15,22 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   other HTTP clients.
 
 ### Fixed
+- When the prompt and the requested output limit together exceeded the context
+  window, every request of the session failed. The limit is now lowered to the
+  room that is left, or the client is told to compact.
+- `RequestAdapter` blamed optional parts of a request that had failed for another
+  reason. A part now stays out only once the request works without it, and one
+  unreadable picture no longer removes the others.
+- An unknown error that repeats word for word is reported after two retries
+  instead of ten.
+- With a client profile, a conversation was refused for good after an interrupted
+  parallel tool call, a remark between a call and its result, or a damaged or
+  unsupported picture or PDF.
+- With a client profile, an answer was lost when the stream began with a byte
+  order mark, contained empty `data:` lines or `"error": null`, split an emoji
+  between two events, or put more than a million characters into one event.
+- Model lists without the `data` wrapper, with repeated models or with an unused
+  `has_more` are read when `invalid_entries` is `"skip"`.
 - A client that left while a failed stream waited for its retry kept its shared
   concurrency slot until the lease ran out. Nothing is held during the wait now.
 - Changing a shared request or token limit made every request fail with 503 until
