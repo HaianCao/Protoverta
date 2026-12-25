@@ -40,6 +40,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 - Tools that Codex groups in a namespace reached translated providers under
   opaque names such as `pv_ns_25c413...`; models now see readable ones such as
   `goals__get_goal`.
+- A used-up daily, weekly or monthly allowance (HTTP 429) is reported at once.
+  It was retried for ten minutes or longer while the CLI showed nothing.
 - With a client profile, one item a provider cannot read no longer blocks a
   Claude Code or Codex conversation for good. This happened after switching
   providers (web search results, citations, generated pictures), after a broken

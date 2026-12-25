@@ -186,7 +186,7 @@ Each failed attempt is classified by `protoverta.error_classes.classify` from th
 
 | Class | Typical signal | Retried by default |
 |---|---|---|
-| `rate_limit` | 429, `rate_limit_error` | yes, waiting at least `Retry-After` |
+| `rate_limit` | 429 other than a used-up allowance, `rate_limit_error` | yes, waiting at least `Retry-After` |
 | `overloaded` | 503, 529, `overloaded_error`, "no available channel" | yes |
 | `server` | 500, 502, 504, `api_error` | yes |
 | `network` | connection refused/reset, DNS failure, socket timeout | yes |
@@ -194,7 +194,7 @@ Each failed attempt is classified by `protoverta.error_classes.classify` from th
 | `backend_mismatch` | "created under a different Azure OpenAI resource" | yes |
 | `unknown` | anything not recognised below | yes |
 | `auth` | 401, 403, "invalid api key", "unauthorized client" | no |
-| `billing` | 402, "insufficient credits/quota" | no |
+| `billing` | 402, "insufficient credits/quota", 429 for a daily, weekly or monthly allowance | no |
 | `model_not_found` | 404, "not a valid model ID", "model … not found" | no |
 | `context_length` | 413, "maximum context length" | no |
 | `content_policy` | content filter, "flagged by the safety system" | no |

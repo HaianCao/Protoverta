@@ -21,7 +21,10 @@ has the same headings: endpoints, tested models, recommended settings, limits.
 | TokenHarbor | `deepseek-v4.1-flash:free` | Chat, Responses, Messages | Tool loop passed on all three (Responses needs 0.3.0a11) | Tool loop passed on all three |
 | AgentRouter | `gpt-5.6-sol` | Responses (direct only) | Not usable through the gateway | Direct mode: tool loop passes (2026-11-07) |
 
-| AgentRouter | `gpt-6.3-astra` | Responses (direct only) | Not usable | Direct mode: tool loop passes (2026-12-25) |
+| AgentRouter | `gpt-6.3-astra` | Responses (direct only) | Not usable | Direct mode: 11-turn conversation passed (2026-12-25) |
+| NVIDIA NIM | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Chat | 10 of 11 turns; one wrong answer by the model (2026-12-25) | 11-turn conversation passed (2026-12-25) |
+| NVIDIA NIM | `nvidia/nemotron-3.5-lightning-30b-a3b`, `qwen/qwen4-35b-a3b`, `poolside/laguna-xs-2.1`, `thinkingmachines/inkling-2-small` | Chat | Tool loop passed (2026-12-25) | Tool loop passed (2026-12-25) |
+| Kilo Gateway | `nvidia/nemotron-3.5-super-vl:free` | Chat, Responses, Messages | Tool loop passed on all three (2026-12-25) | Tool loop passed on all three (2026-12-25) |
 | ChatflowsAI, OmniAI | none yet | Responses only | Provider had no capacity (2026-12-25) | Provider had no capacity (2026-12-25) |
 | OpenMinds | none yet | Not known | Service paused (2026-12-25) | Service paused (2026-12-25) |
 
@@ -81,6 +84,14 @@ output the client cannot represent is omitted, never fabricated.
   - Free (`:free`) models are rate limited by OpenRouter; expect HTTP 429 with
     `Retry-After` under load.
 
+## Kilo Gateway (ai-gateway.kilo.ai)
+
+- **Endpoints:** `https://ai-gateway.kilo.ai/api/v1` serves Chat Completions,
+  Responses and Messages. Models ending in `:free` work without an account; as
+  the launchers need a key, enter any word, such as `anonymous`.
+- **Limits:** free models share an allowance per IP address, whose size Kilo does
+  not publish. Some free models log prompts; do not send private code.
+
 ## NVIDIA NIM (integrate.api.nvidia.com)
 
 - **Endpoints:** `https://integrate.api.nvidia.com/v1` serves Chat Completions
@@ -90,6 +101,10 @@ output the client cannot represent is omitted, never fabricated.
   `deepseek-ai/deepseek-v4.1-flash`, `z-ai/glm-5.3-flash`.
 - **Recommended:** gateway mode, protocol `chat`, automatic reasoning.
 - **Limits:**
+  - About 40 requests per minute per account (user-reported), so run few
+    sessions at once.
+  - `minimaxai/minimax-m3.1-flash`, `moonshotai/kimi-k3.1-pro` and
+    `stepfun-ai/step-5-preview` did not answer within 45 seconds on 2026-12-25.
   - Codex in Direct mode with protocol `responses` fails with "Unsupported
     Responses tools type 'web_search'": NVIDIA accepts function tools only.
     Use the recommended settings instead.

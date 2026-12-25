@@ -129,6 +129,16 @@ _STATUS_CLASSES: dict[int, ErrorClass] = {
 }
 
 
+# A used-up allowance answers 429 like a short burst limit, but waiting a minute
+# does not help. When the provider names a wait itself, that wait counts.
+_LONG_QUOTA = re.compile(r"\b(per[- _]?(day|week|month)|daily|weekly|monthly)\b")
+_NAMED_WAIT = re.compile(r"(try again|retry) (in|after) ")
+
+
+def _allowance_used_up(kind: str, text: str) -> bool:
+    return kind == "insufficient_quota" or bool(_LONG_QUOTA.search(text) and not _NAMED_WAIT.search(text))
+
+
 _PROMPT_TOO_LONG = re.compile(
     r"context (length|window)|maximum context|too many (input )?tokens|(prompt|input) is too long|prompt_too_long"
 )
@@ -214,6 +224,8 @@ def classify(
     # "too many tokens per minute" is a rate limit, not a context overflow.
     if status in (401, 403):
         return "content_policy" if _CONTENT_POLICY.search(text) else "auth"
+    if status == 429 and _allowance_used_up(kind, text):
+        return "billing"
     if status in (402, 429, 529):
         return _STATUS_CLASSES[status]
     for pattern, error_class in _MESSAGE_CLASSES:
