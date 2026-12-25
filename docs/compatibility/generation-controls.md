@@ -1,6 +1,6 @@
 # Sampling, penalties and log probabilities
 
-Settings that a target API does not have are refused. The client profiles leave them out instead. Nothing is filled in for you: a setting you did not send stays unset, unless you declare a default in a [provider profile](provider-profiles.md).
+Settings that a target API does not have are refused. The client profiles leave out those that Codex and Claude Code send on their own, such as `service_tier`. Nothing is filled in for you: a setting you did not send stays unset, unless you declare a default in a [provider profile](provider-profiles.md).
 
 | Setting | Chat | Responses | Messages |
 | --- | --- | --- | --- |
