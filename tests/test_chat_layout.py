@@ -1,5 +1,7 @@
 """Histories a CLI really stores, in the order each API accepts."""
 
+import json
+
 import pytest
 
 from protoverta.core import Protocol
@@ -129,3 +131,33 @@ def test_odd_names_and_types_are_refused_or_ignored(odd):
     }
     with pytest.raises(ValueError, match="."):
         prepare_request(config, body, Protocol.RESPONSES)
+
+
+@pytest.mark.parametrize(
+    ("name", "answer", "helped"),
+    [
+        ("exec", "unsupported call: exec", True),
+        ("exec_command", "unsupported call: exec_command", False),
+        ("removed_tool", "42", False),
+        ("exec", "exec " + "x" * 400, False),
+    ],
+)
+@pytest.mark.parametrize("target", ["chat", "messages"])
+def test_a_call_to_a_missing_tool_is_answered_with_the_real_names(name, answer, helped, target):
+    config = GatewayConfig(Protocol(target), "https://provider.test/v1", "key", "local", client_profile="codex")
+    body = {
+        "model": "m",
+        "max_output_tokens": 100,
+        "tools": [
+            {"type": "function", "name": known, "parameters": {"type": "object"}}
+            for known in ("view_image", "exec_command")
+        ],
+        "input": [
+            USER,
+            {"type": "function_call", "call_id": "a", "name": name, "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "a", "output": answer},
+        ],
+    }
+    sent = json.dumps(prepare_request(config, body, Protocol.RESPONSES).outbound)
+    assert answer in sent
+    assert ("[There is no tool named exec. Tools: exec_command, view_image]" in sent) is helped

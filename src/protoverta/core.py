@@ -1345,9 +1345,10 @@ def convert_request(
     )
     request.output_format = decode_output_format(body, source)
     if arrange_history:
-        from .chat_layout import arrange_for_chat, drop_blank_text, pair_results
+        from .chat_layout import arrange_for_chat, drop_blank_text, name_tools, pair_results
 
         request.turns = drop_blank_text(request.turns)
+        request.turns = name_tools(request.turns, [str(tool.get("name")) for tool in request.tools])
         if target != Protocol.RESPONSES:
             request.turns = pair_results(request.turns)
         if target == Protocol.CHAT:
