@@ -382,8 +382,23 @@ def open_with_policy(
     a request the provider refuses as invalid is resent without its optional parts.
     """
     asked_again = False
+    response: Any = None
+    lease: str | None = None
+
+    def end_attempt() -> None:
+        """Give back what the attempt holds; safe to call twice."""
+        nonlocal response, lease
+        ended, response = response, None
+        held, lease = lease, None
+        try:
+            if ended is not None:
+                ended.close()
+        finally:
+            if admission is not None and held is not None:
+                admission.release(held)
 
     def wait(seconds: float) -> None:
+        end_attempt()  # Others may use the slot meanwhile, and the client may leave.
         budget.wait(seconds)
         budget.progress()  # A deliberate wait is not a stalled provider.
 
@@ -410,10 +425,6 @@ def open_with_policy(
         run.give_up(reason)
         return False
 
-    def release(lease: str | None) -> None:
-        if admission:
-            admission.release(lease)
-
     def adapt(status: int | None, body: object) -> bool:
         if adapted is None or not adapted.refused(status, body):
             return False
@@ -430,67 +441,71 @@ def open_with_policy(
         budget.heard()
         return chunk
 
-    while True:
+    def attempt() -> bool:
+        """Open the request once; False to do it again."""
+        nonlocal response, lease
         lease = admission.acquire() if admission else None
         if streaming and policy.enabled:
             budget.begin_attempt(None if asked_again else _FIRST_PATIENCE * budget.progress_timeout)
         try:
             response = opener(request, timeout=budget.remaining())
         except HTTPError as exc:
-            release(lease)
+            end_attempt()
             try:
                 body = exc.read(_ERROR_BODY_BYTES) if exc.fp is not None else b""
-            except (OSError, ValueError):
+            except (OSError, ValueError, HTTPException):
                 body = b""
+            exc.close()
             if adapt(exc.code, body):
-                exc.close()
-                continue
+                return False
             error_class = classify(exc.code, body)
             reason = describe(error_class, exc.code, body)
             if run.again(error_class, reason, status=exc.code, headers=exc.headers):
-                exc.close()
-                continue
+                return False
             run.give_up(reason)
             raise _final_error(exc, body, retried_here=policy.enabled) from None
         except (URLError, OSError, HTTPException) as exc:
-            release(lease)
+            end_attempt()
             if ask_again(exc):
-                continue
+                return False
             if _is_local(exc):
                 raise
             reason = f"network ({type(exc).__name__})"
             if run.again("network", reason):
-                continue
+                return False
             run.give_up(reason)
-            raise
-        except BaseException:
-            release(lease)
             raise
         if not streaming:
             accept()
-            return response, lease
+            return True
         try:
             prefix, verdict, data = read_until_output(partial(read_chunk, response), protocol, max_prefetch_bytes)
         except (OSError, HTTPException) as exc:
             if _is_local(exc):
-                response.close()
-                release(lease)
+                end_attempt()
                 if ask_again(exc):
-                    continue
+                    return False
                 raise
             prefix, verdict, data = b"", "ended", None
         if verdict == "ok":
             accept()
-            return PrefixedResponse(response, prefix), lease
+            response = PrefixedResponse(response, prefix)
+            return True
         if data and adapt(None, data):
-            response.close()
-            release(lease)
-            continue
+            end_attempt()
+            return False
         error_class = classify(None, data, stream_before_output=True) if data else "stream_interrupted"
         reason = describe(error_class, None, data) if data else "stream_interrupted (stream ended before output)"
         if run.again(error_class, reason):
-            response.close()
-            release(lease)
-            continue
+            return False
         run.give_up(reason)
-        return PrefixedResponse(response, prefix), lease
+        response = PrefixedResponse(response, prefix)
+        return True
+
+    try:
+        while not attempt():
+            pass
+    except BaseException:
+        end_attempt()
+        raise
+    return response, lease
