@@ -52,6 +52,10 @@ class UpstreamOpener(Protocol[ResponseT_co]):
     def __call__(self, request: Request, *, timeout: float) -> ResponseT_co: ...
 
 
+#: Seconds a CLI may wait silently before it asks again.
+_LONGEST_CLIENT_WAIT = 60.0
+
+
 def retry_after(headers: RetryHeaders | None, *, now: float | None = None) -> float | None:
     """Seconds to wait from a ``Retry-After`` header (delta seconds or an HTTP date), or ``None``."""
     raw = headers.get("Retry-After") if headers else None
@@ -65,6 +69,15 @@ def retry_after(headers: RetryHeaders | None, *, now: float | None = None) -> fl
         except (ValueError, TypeError, OverflowError):
             return None
     return max(0.0, seconds) if math.isfinite(seconds) else None
+
+
+def useful_to_client(name: str, value: str) -> bool:
+    """Whether a CLI should see this header of a failure that is not retried any more.
+
+    Codex sleeps as long as ``Retry-After`` says without a word to the user, and
+    a used-up allowance can name hours.
+    """
+    return name.lower() != "retry-after" or (retry_after({"Retry-After": value}) or 0) <= _LONGEST_CLIENT_WAIT
 
 
 def open_with_retry(

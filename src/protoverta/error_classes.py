@@ -132,11 +132,18 @@ _STATUS_CLASSES: dict[int, ErrorClass] = {
 # A used-up allowance answers 429 like a short burst limit, but waiting a minute
 # does not help. When the provider names a wait itself, that wait counts.
 _LONG_QUOTA = re.compile(r"\b(per[- _]?(day|week|month)|daily|weekly|monthly)\b")
+_ALLOWANCE = r"(allowance|quota|free[- ](tier|usage|plan|credits?|limit)|trial)"
+_SPENT = r"(used|reached|exceeded|exhausted|ran out|depleted|no (more|remaining))"
+_USED_UP = re.compile(rf"\b{_SPENT}\b[^.]*\b{_ALLOWANCE}\b|\b{_ALLOWANCE}\b[^.]*\b{_SPENT}\b")
+_SHORT_LIMIT = re.compile(r"\b(per[- _]?(second|minute|hour)|[rt]p[sm]|concurren\w+)\b")
 _NAMED_WAIT = re.compile(r"(try again|retry) (in|after) ")
 
 
 def _allowance_used_up(kind: str, text: str) -> bool:
-    return kind == "insufficient_quota" or bool(_LONG_QUOTA.search(text) and not _NAMED_WAIT.search(text))
+    if kind == "insufficient_quota":
+        return True
+    used_up = _LONG_QUOTA.search(text) or _USED_UP.search(text)
+    return bool(used_up) and not _NAMED_WAIT.search(text) and not _SHORT_LIMIT.search(text)
 
 
 _PROMPT_TOO_LONG = re.compile(

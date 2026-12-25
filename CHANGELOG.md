@@ -15,6 +15,9 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   other HTTP clients.
 
 ### Fixed
+- Codex could wait in silence for as long as a provider said, an hour or more,
+  once a free allowance was used up. Such a wait is no longer passed on, and more
+  wordings of a used-up allowance are recognized.
 - Models took the result of one parallel tool call for that of another, so they
   confused files without any error. Claude Code lists results as they finish, and
   many models go by position instead of the call ID. Client profiles and

@@ -69,6 +69,20 @@ OPENROUTER_MESSAGES_400 = {
             "rate_limit",
         ),
         (429, {"error": {"message": "Rate limit exceeded: free-models-per-min."}}, "rate_limit"),
+        (
+            429,
+            {
+                "error": {
+                    "message": "You've used this period's free allowance. Your next rolling 7-day period starts on 31 Dec."
+                }
+            },
+            "billing",
+        ),
+        (429, {"error": {"message": "Free tier limit reached"}}, "billing"),
+        (429, {"error": {"message": "Your free quota is exhausted"}}, "billing"),
+        (429, {"error": {"message": "Quota exceeded for requests per minute"}}, "rate_limit"),
+        (429, {"error": {"message": "You exceeded your current quota. Please retry in 21s."}}, "rate_limit"),
+        (429, {"error": {"message": "Model is rate-limited. Add your own key to use your own limits"}}, "rate_limit"),
         (402, {"error": {"message": "Payment required"}}, "billing"),
         (400, {"error": {"message": "insufficient credits for this request"}}, "billing"),
         (400, {"error": {"message": "This model's maximum context length is 128000 tokens"}}, "context_length"),

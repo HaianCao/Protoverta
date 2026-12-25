@@ -62,7 +62,7 @@ from .resources import (
     attach_budget,
     positive_number,
 )
-from .retry import RetryState, open_with_policy, open_with_retry, retry_after
+from .retry import RetryState, open_with_policy, open_with_retry, retry_after, useful_to_client
 from .sse import SSEEvent, encode_sse
 from .stream_pipe import StreamTranscoder, StreamValidator
 from .stream_writer import StreamHeartbeatWriter
@@ -656,6 +656,8 @@ def make_handler(
                     "x-request-id",
                     "x-accel-buffering",
                 } or lower.startswith("anthropic-ratelimit-")
+                if retry_policy is not None and not useful_to_client(lower, str(value)):
+                    continue
                 if allowed and "\r" not in str(value) and "\n" not in str(value):
                     self.send_header(name, value)
 
