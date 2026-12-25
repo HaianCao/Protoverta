@@ -36,7 +36,7 @@ from .core import (
     convert_request,
     convert_response,
 )
-from .error_classes import RetryPolicy
+from .error_classes import RetryPolicy, error_detail, prompt_too_long
 from .errors import UnsupportedFeatureError
 from .failures import FailurePhase, gateway_failure
 from .json_wire import decode_json, encode_json
@@ -1282,7 +1282,9 @@ def make_handler(
                         config.upstream_base_url, config.upstream_protocol, outbound
                     )
                 if protocol != config.upstream_protocol:
-                    tool_policy = BoundToolPolicy(outbound, config.upstream_protocol)
+                    tool_policy = BoundToolPolicy(
+                        outbound, config.upstream_protocol, client_checks_calls=config.client_profile != "strict"
+                    )
                     if not tool_policy.allowed:
                         # No callable catalog is sent. Enforce no calls locally
                         # without sending unsupported tool flags to bare models.
@@ -1659,17 +1661,21 @@ def make_handler(
                     error = decode_json(raw)
                     if not isinstance(error, dict) or not isinstance(error.get("error"), dict):
                         raise TypeError("not an API error object")
-                    if protocol == config.upstream_protocol and 400 <= exc.code < 600:
+                    too_long = prompt_too_long(exc.code, error)
+                    if protocol == config.upstream_protocol and 400 <= exc.code < 600 and not too_long:
                         self._trace.phase = "upstream"
                         self._raw_json(exc.code, bytes(raw), exc.headers)
                     else:
                         detail = error["error"]
-                        message = detail.get("message")
                         self._error(
                             exc.code,
-                            message if isinstance(message, str) else f"upstream HTTP {exc.code}",
+                            error_detail(error)[1] or f"upstream HTTP {exc.code}",
                             protocol,
-                            code=detail.get("code") if isinstance(detail.get("code"), str) else None,
+                            code="context_length_exceeded"
+                            if too_long
+                            else detail.get("code")
+                            if isinstance(detail.get("code"), str)
+                            else None,
                             phase="upstream",
                             path=target_url.path,
                             headers=exc.headers,

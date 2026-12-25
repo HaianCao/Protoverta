@@ -69,29 +69,28 @@ and upstreams in this test are synthetic.
 | Chat, same provider/model | Pass | Pass |
 | Chat, different model | Pass | Pass |
 | Chat, different provider ID | Pass | Pass |
-| Chat → Messages, different provider and model | Rejected: mid-conversation instructions | Pass |
+| Chat → Messages, different provider and model | Pass, later instructions as labelled user text | Pass |
 | Chat → Responses, different provider and model | Pass | Pass |
 | Messages → Chat, different provider and model | Pass | Pass |
 | Messages → Responses, different provider and model | Pass | Pass |
 | Responses → Chat, different provider and model | Pass with namespace mapping | Pass |
-| Responses → Messages, different provider and model | Rejected: mid-conversation instructions | Pass |
+| Responses → Messages, different provider and model | Pass, later instructions as labelled user text | Pass |
 | Responses → Messages, different provider, same model | Pass with namespace mapping | Not separately tested |
 
 Additional Codex controls passed: changing both provider/model on Chat, resuming
 Messages without changes, and Chat → Messages while retaining the model.
-Changing only the model while remaining on Messages was rejected because Codex
-injected developer instructions after the conversation had started.
 
-Rejections are current adapter capability boundaries, not successful resumes
-and not proof that these features are impossible to adapt. Protoverta's portable
-Messages baseline only maps initial system/developer instructions; moving later
-developer messages to that field would change their position/meaning.
+Codex injects developer instructions after the conversation has started: when
+the model or permissions change, and after compacting. Messages accepts system
+text only before the first turn, and Codex repeats the instructions in every
+later request, so refusing them would end the session. The Codex profile keeps
+them at their place as user text between `<system-reminder>` tags, which is also
+what Claude Code does when a gateway refuses such a message. They are moved only
+past the results of tool calls that are still open.
 Some current Claude models support mid-conversation `role: "system"` messages
-under model-specific placement rules. Protoverta now offers an explicit exact-model
-allowlist for that extension, while still rejecting invalid placement. Codex's
-observed post-assistant `model_switch` placement does not meet those rules.
-Support on arbitrary compatible
-providers, including the selected OpenRouter Nemotron model, is not established.
+under model-specific placement rules. For models in the exact-model allowlist the
+system role is used wherever those rules allow it. Strict conversion without the
+Codex profile keeps rejecting such history.
 See [Anthropic's current capability documentation](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages).
 
 Shape-only traces confirmed a developer message tagged `model_switch` after

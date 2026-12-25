@@ -49,8 +49,8 @@ def test_consecutive_system_group_has_valid_outer_neighbors():
 def test_codex_developer_mapping_requires_both_profile_and_capability():
     body = request()
     body["input"][-1]["role"] = "developer"
-    with pytest.raises(ConversionError):
-        prepare_codex_request(body, "messages")
+    plain = convert_request(prepare_codex_request(body, "messages"), "responses", "messages")
+    assert plain["messages"][-1]["role"] == "user"
     prepared = prepare_codex_request(body, "messages", messages_mid_system=True)
     assert (
         convert_request(prepared, "responses", "messages", messages_mid_system=True)["messages"][-1]["role"] == "system"

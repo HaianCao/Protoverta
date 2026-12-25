@@ -23,6 +23,7 @@ FailureKind = Literal[
 ]
 FailurePhase = Literal["request", "preflight", "admission", "upstream", "response", "stream"]
 
+PROMPT_TOO_LONG_TOKEN = "capability_rejected: prompt_too_long"
 _CONTEXT_CODES = frozenset({"context_length_exceeded", "context_window_exceeded", "max_context_length_exceeded"})
 _POLICY_REFUSAL_FEATURES = frozenset({"refusal", "content_filter"})
 _RECOGNIZED_CODES = frozenset(
@@ -93,6 +94,10 @@ class GatewayFailure:
             "message": self.message,
             "code": self.code,
         }
+        if target == "messages" and self.kind == "context_window" and PROMPT_TOO_LONG_TOKEN not in self.message:
+            # Claude Code compacts the conversation and continues only when it
+            # recognizes the failure; this token is its documented contract.
+            detail["message"] = f"{PROMPT_TOO_LONG_TOKEN} {self.message}"
         if self.phase is not None:
             detail["phase"] = self.phase
         if self.feature is not None:

@@ -42,9 +42,15 @@ def normalize_tool_policy(
 
 
 class BoundToolPolicy:
-    """One response only; names refer to the actual aliased upstream catalog."""
+    """One response only; names refer to the actual aliased upstream catalog.
 
-    def __init__(self, body: dict[str, Any], protocol: Protocol | str) -> None:
+    ``client_checks_calls`` is for a CLI that refuses an unknown tool itself and
+    runs extra calls in turn: it answers the model, which then corrects itself.
+    Ending the response here would only make the CLI repeat the request.
+    """
+
+    def __init__(self, body: dict[str, Any], protocol: Protocol | str, *, client_checks_calls: bool = False) -> None:
+        self.client_checks_calls = client_checks_calls
         protocol = Protocol(protocol)
         self.allowed: set[tuple[str, str]] = set()
         for tool in body.get("tools", []):
@@ -71,11 +77,12 @@ class BoundToolPolicy:
     def call(self, kind: str, name: str | None) -> None:
         if self.choice == "none":
             raise ToolPolicyViolation("upstream emitted a tool call while tool choice is none")
-        if (kind, name) not in self.allowed:
+        lenient = self.client_checks_calls and self.choice == "auto"
+        if (kind, name) not in self.allowed and not (lenient and kind == "function"):
             raise ToolPolicyViolation("upstream emitted a tool not authorized by this request")
         if isinstance(self.choice, dict) and (kind, name) != (self.choice["type"], self.choice["name"]):
             raise ToolPolicyViolation("upstream violated the forced tool choice")
-        if self.count and not self.parallel:
+        if self.count and not self.parallel and not lenient:
             raise ToolPolicyViolation("upstream emitted multiple calls while parallel tool calls are disabled")
         self.count += 1
 

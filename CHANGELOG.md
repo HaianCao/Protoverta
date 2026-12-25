@@ -8,6 +8,21 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 ## [Unreleased]
 
 ### Fixed
+- A conversation that outgrew the model's context window stayed stuck: the
+  provider's wording reached Claude Code and Codex unrecognized, so neither
+  compacted. The gateway now reports it in the form each client acts on.
+- Codex on a Messages provider could not continue after compacting or after a
+  model or permission change. Such later instructions are now kept in place as
+  labelled user text instead of being refused.
+- When a model set a goal in Codex, every later request failed on providers
+  that do not speak Responses. Codex's note is now sent as labelled user text.
+- With a client profile, a call to an unknown tool, or several calls at once when
+  the client asked for one, no longer cuts the answer off. Claude Code and Codex
+  answer such calls themselves, so the model can correct itself.
+- One picture in a Codex conversation blocked every later request to a Messages
+  provider, because of a resolution hint that Messages does not have.
+- Errors that a router reports as "Provider returned error" now include the
+  provider's own reason.
 - Translated routes failed whole answers over harmless provider deviations:
   null or empty tool fields, calls without parameters, missing or repeated tool
   indexes, a `finish_reason` that disagrees with the output, cumulative or missing usage,

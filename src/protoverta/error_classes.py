@@ -129,6 +129,45 @@ _STATUS_CLASSES: dict[int, ErrorClass] = {
 }
 
 
+_PROMPT_TOO_LONG = re.compile(
+    r"context (length|window)|maximum context|too many (input )?tokens|(prompt|input) is too long|prompt_too_long"
+)
+_OUTPUT_LIMIT = re.compile(r"max_(completion_|output_)?tokens")
+_CONTEXT_CODES = frozenset({"context_length_exceeded", "context_window_exceeded", "max_context_length_exceeded"})
+
+
+def prompt_too_long(status: int | None, body: object) -> bool:
+    """Whether the conversation itself no longer fits the model.
+
+    Shortening the history helps only then, so an oversized *output* limit
+    (``max_tokens``) and an unrelated status do not count.
+    """
+    if status not in (None, 400, 413, 422):
+        return False
+    kind, message = error_detail(body)
+    text = message.lower()
+    return kind in _CONTEXT_CODES or bool(_PROMPT_TOO_LONG.search(text) and not _OUTPUT_LIMIT.search(text))
+
+
+def _provider_reason(error: dict[object, object]) -> str:
+    """The provider's own words, which OpenRouter puts beside a generic message."""
+    metadata = error.get("metadata")
+    raw = metadata.get("raw") if isinstance(metadata, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    try:
+        decoded = json.loads(raw)
+    except ValueError:
+        return "" if raw.lstrip().startswith("<") else raw.strip()[:500]  # Not an HTML error page.
+    if isinstance(decoded, dict):
+        inner = decoded.get("error")
+        source = inner if isinstance(inner, dict) else decoded
+        for value in (source.get("message"), source.get("detail"), inner):
+            if isinstance(value, str) and value:
+                return value[:500]
+    return ""
+
+
 def error_detail(body: object) -> tuple[str, str]:
     """Return ``(type_or_code, message)`` from any common provider error shape."""
     payload: object = body
@@ -152,7 +191,11 @@ def error_detail(body: object) -> tuple[str, str]:
         error = payload
     kind = next((value for key in ("code", "type") if isinstance(value := error.get(key), str) and value), "")
     message = error.get("message")
-    return kind.lower(), message[:2000] if isinstance(message, str) else ""
+    text = message[:2000] if isinstance(message, str) else ""
+    reason = _provider_reason(error)
+    if reason and reason not in text:
+        text = f"{text}: {reason}" if text else reason
+    return kind.lower(), text
 
 
 def classify(

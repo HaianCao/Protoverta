@@ -244,3 +244,17 @@ def test_messages_serialization_cannot_hide_an_upstream_parallel_policy_violatio
     pipe = StreamTranscoder("chat", "messages", messages_usage_policy="deferred", tool_policy=guard)
     with pytest.raises(ToolPolicyViolation):
         pipe.feed(reply("chat", ("f", "g"), stream=True))
+
+
+def test_a_client_that_checks_calls_itself_receives_unknown_and_extra_calls():
+    tools = [{"type": "function", "function": {"name": "known", "parameters": {"type": "object"}}}]
+    body = {"tools": tools, "parallel_tool_calls": False}
+    policy = BoundToolPolicy(body, "chat", client_checks_calls=True)
+    for name in ("known", "invented"):
+        policy.call("function", name)
+    policy.finish()
+    for choice in ("none", {"type": "function", "function": {"name": "known"}}):
+        with pytest.raises(ToolPolicyViolation):
+            BoundToolPolicy({**body, "tool_choice": choice}, "chat", client_checks_calls=True).call(
+                "function", "invented"
+            )

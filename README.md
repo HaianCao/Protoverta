@@ -181,8 +181,9 @@ text, opt in with repeatable `--messages-system-model EXACT_MODEL_ID` or
 `GatewayConfig(..., messages_system_models=("EXACT_MODEL_ID",))`. No model is
 enabled by default. Instructions stay in place and must follow a complete user
 turn (including all tool results) and precede assistant or end the array. The
-Codex profile maps developer text to system text only under this explicit policy;
-this does not make every Codex model-switch transcript valid. The library-level
+Codex profile maps developer text to system text only under this explicit policy
+and where that placement is allowed; other later instructions stay in place as
+labelled user text. The library-level
 equivalent is `convert_request(..., messages_mid_system=True)` after capability
 verification. See [the placement rules](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages).
 

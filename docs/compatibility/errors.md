@@ -24,7 +24,9 @@ tokens. Raw transport/stream exception text is not exposed. Native error bodies
 remain upstream-owned and are not rewritten. Keep raw diagnostics disabled and
 never use private conversations as fixtures.
 
-Translated tool-policy violations use `tool_policy_violation` and
+With a client profile and automatic tool choice, a call to an unknown tool or an
+extra parallel call is passed on, because the CLI answers it itself. Other
+translated tool-policy violations use `tool_policy_violation` and
 `feature=tool_policy`. Before headers they return 502 with
 `x-should-retry: false`; after visible SSE they emit an error without a success
 terminal. The gateway does not replay generation or execute the offending tool.
