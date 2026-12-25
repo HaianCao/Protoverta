@@ -137,6 +137,9 @@ def run_smoke(
                     (value for value in available if value and "fixture_lookup" in value), "missing-mcp-fixture"
                 )
             if name not in available:
+                # Newer Codex releases group the goal tools in a namespace.
+                name = next((value for value in available if value and value.endswith("__" + name)), name)
+            if name not in available:
                 raise RuntimeError(f"Smoke tool {name} is absent from the client request")
             arguments = (
                 "{}" if client == "codex" or mcp_fixture else json.dumps({"file_path": str(task_root / "fixture.txt")})

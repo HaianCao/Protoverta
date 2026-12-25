@@ -15,6 +15,8 @@ from typing import Any
 from .core import ConversionError
 
 _PREFIX = "pv_ns_"
+# Function names are limited to 64 characters by the Chat and Messages APIs.
+_MAX_NAME = 64
 
 
 def _name(value: object, label: str) -> str:
@@ -31,8 +33,21 @@ class NamespaceMap:
         self.flat_names: set[str] = set()
 
     def alias(self, namespace: object, name: object) -> str:
-        """The flat alias for one namespaced function; both parts are validated."""
+        """The flat alias for one namespaced function; both parts are validated.
+
+        Models choose tools by name, so the alias stays readable. An opaque one
+        is used only when the readable name is too long or already taken.
+        """
         pair = (_name(namespace, "namespace"), _name(name, "function name"))
+        readable = "__".join(pair)
+        if (
+            len(readable) <= _MAX_NAME
+            and not readable.startswith(_PREFIX)
+            and readable not in self.flat_names
+            and self.aliases.get(readable, pair) == pair
+        ):
+            self.aliases[readable] = pair
+            return readable
         alias = _PREFIX + hashlib.sha256(json.dumps(pair, separators=(",", ":")).encode()).hexdigest()[:48]
         if alias in self.flat_names or (alias in self.aliases and self.aliases[alias] != pair):
             raise ConversionError("namespace alias collides with another tool")

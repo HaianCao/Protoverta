@@ -17,6 +17,9 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 - With a client profile, one screenshot or PDF from a tool, a remark after a
   tool call, or thinking from another model no longer blocks every later
   request of a Chat session.
+- Tools that Codex groups in a namespace reached translated providers under
+  opaque names such as `pv_ns_25c413...`; models now see readable ones such as
+  `goals__get_goal`.
 - Requests rejected before their body was read (401, 404, 413, 503) could reach
   Windows clients as a connection reset instead of the error.
 

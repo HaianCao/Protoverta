@@ -19,6 +19,8 @@ def open_more_settings(page):
     """Newer setup pages keep optional fields in one collapsed "More settings" section."""
     if page.locator("#moreSettings").count():
         page.locator("#moreSettings").evaluate("(el) => el.open = true")
+    if page.locator("#advancedGateway").count():
+        page.locator("#advancedGateway").evaluate("(el) => el.open = true")
 
 
 def run(
@@ -144,7 +146,9 @@ def run(
                     # Without providers the selector may be hidden; it must still exist.
                     page.locator(select).wait_for(state="attached")
                     assert page.locator(select).is_disabled()
-                    page.locator("#addBtn" if codex else "#add").click()
+                    # With nothing configured the form is already open.
+                    expect(page.locator("#baseUrl")).to_be_focused()
+                    expect(page.locator("#modelPanel")).to_be_hidden()
                     # Name, ID, authentication and mode sit under "Advanced: connection details".
                     open_more_settings(page)
                     page.locator("#connectionDetails summary").click()
@@ -178,11 +182,7 @@ def run(
                         page.locator("#saveProvider" if codex else "#providerForm button[type=submit]").click()
                     assert saved.value.ok
                     expect(page.locator(select + " option")).to_have_count(1)
-                    if codex:
-                        expect(page.locator("#reasoning")).to_be_enabled()
-                    else:
-                        expect(page.locator("#effort")).to_be_disabled()
-                        expect(page.locator("#effortHint")).to_contain_text("not applied")
+                    expect(page.locator("#reasoning" if codex else "#effort")).to_be_enabled()
                     assert page.locator(select + " option").inner_text() == "Fixture <b>Provider</b>"
                     assert page.locator(select + " b").count() == 0
                     model = "#modelInput" if codex else "#model"
@@ -197,7 +197,7 @@ def run(
                     assert page.locator(".model-option em").count() == 0
                     page.locator(".model-option").click()
                     assert page.locator(model).input_value() == "model-19"
-                    expect(page.locator("#modelStatus")).to_contain_text("Unverified")
+                    expect(page.locator("#modelStatus")).to_be_empty()
                     with page.expect_response(lambda response: "/api/default" in response.url):
                         page.get_by_role("button", name="Save as default", exact=True).click()
                     # Reopen the authenticated setup URL; the app deliberately
@@ -213,7 +213,7 @@ def run(
                     )
                     page.goto(url)
                     page.locator(model).fill("")
-                    expect(page.locator(".empty")).to_contain_text("No model catalog")
+                    expect(page.locator(".empty")).to_contain_text("No model list")
                     page.locator(model).fill("manual-empty-catalog")
                     expect(page.locator("#runBtn" if codex else "#run")).to_be_enabled()
                     page.unroute("**/api/models**")
