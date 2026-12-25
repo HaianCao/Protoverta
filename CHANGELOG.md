@@ -15,6 +15,9 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   other HTTP clients.
 
 ### Fixed
+- When a provider took a request and never answered, the CLI waited five minutes
+  and then failed. A streaming request is now sent once more, after two minutes
+  if not a single byte came.
 - Codex could wait in silence for as long as a provider said, an hour or more,
   once a free allowance was used up. Such a wait is no longer passed on, and more
   wordings of a used-up allowance are recognized.

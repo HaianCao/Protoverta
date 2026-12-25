@@ -52,6 +52,8 @@ class UpstreamOpener(Protocol[ResponseT_co]):
     def __call__(self, request: Request, *, timeout: float) -> ResponseT_co: ...
 
 
+#: The share of ``progress_timeout`` after which a first attempt without a single byte is abandoned.
+_FIRST_PATIENCE = 0.4
 #: Seconds a CLI may wait silently before it asks again.
 _LONGEST_CLIENT_WAIT = 60.0
 
@@ -245,6 +247,7 @@ def _prefetch(response: Any, protocol: str, budget: Any, limit: int) -> tuple[by
     prefix = bytearray()
     while len(prefix) <= limit:
         chunk = budget.read(response, 4096, streaming=True)
+        budget.heard()
         if not chunk:
             return bytes(prefix), "ended", None
         prefix.extend(chunk)
@@ -290,11 +293,14 @@ def open_with_policy(
     A stream is read until it produces output; a stream that fails or ends
     before that counts as a failed attempt. Output is never resent. The last
     failure reaches the caller unchanged except for ``x-should-retry: false``.
-    Local deadlines and client disconnects are never retried. With ``adapted``,
+    A provider that goes silent before any output is asked once more, sooner when
+    it sent nothing at all; a slow model gets the full time then. Other local
+    deadlines and client disconnects are never retried. With ``adapted``,
     a request the provider refuses as invalid is resent without its optional parts.
     """
     attempt = 0
     waited = 0.0
+    asked_again = False
 
     def note(message: str) -> None:
         if log is not None:
@@ -302,13 +308,13 @@ def open_with_policy(
             with contextlib.suppress(Exception):
                 log(message)
 
-    def retry(error_class: ErrorClass, status: int | None, headers: Any, reason: str) -> bool:
+    def retry(error_class: ErrorClass, status: int | None, headers: Any, reason: str, *, at_once: bool = False) -> bool:
         nonlocal attempt, waited
         if attempt >= policy.max_retries or not policy.retryable(error_class, status, headers):
             return False
         if not state.may_retry(policy.give_up_window_seconds):
             return False
-        delay = policy.delay(retry_after(headers) if headers is not None else None)
+        delay = 0.0 if at_once else policy.delay(retry_after(headers) if headers is not None else None)
         total_left = budget.total_timeout - (budget.clock() - budget.started)
         if waited + delay > policy.max_total_seconds or delay >= total_left - 1:
             return False
@@ -331,6 +337,24 @@ def open_with_policy(
         if admission:
             admission.release(lease)
 
+    def ask_again(exc: BaseException) -> bool:
+        """Whether to resend after the provider went silent."""
+        nonlocal asked_again
+        cause = getattr(exc, "reason", exc)
+        if not _is(cause, "NoAnswer") and getattr(cause, "kind", None) != "progress_timeout":
+            return False
+        silent = budget.clock() - budget.last_progress
+        reason = f"network (the provider sent no answer for {silent:.0f}s)"
+        if not streaming or asked_again:
+            give_up(reason)
+            return False
+        asked_again = True
+        budget.begin_attempt(None)
+        if retry("network", None, None, reason, at_once=True):  # It has waited long enough already.
+            return True
+        give_up(reason)
+        return False
+
     def adapt(status: int | None, body: object) -> bool:
         if adapted is None or not adapted.refused(status, body):
             return False
@@ -339,6 +363,8 @@ def open_with_policy(
 
     while True:
         lease = admission.acquire() if admission else None
+        if streaming and policy.enabled:
+            budget.begin_attempt(None if asked_again else _FIRST_PATIENCE * budget.progress_timeout)
         try:
             response = opener(request, timeout=budget.remaining())
         except HTTPError as exc:
@@ -359,7 +385,10 @@ def open_with_policy(
             raise _final_error(exc, body, retried_here=policy.enabled) from None
         except (URLError, OSError, HTTPException) as exc:
             release(lease)
-            local = _is(exc, "DeadlineExceeded") or _is(exc, "ClientDisconnected")
+            if ask_again(exc):
+                continue
+            cause = getattr(exc, "reason", exc)
+            local = any(_is(cause, name) for name in ("DeadlineExceeded", "NoAnswer", "ClientDisconnected"))
             if local or not retry("network", None, None, f"network ({type(exc).__name__})"):
                 if not local:
                     give_up(f"network ({type(exc).__name__})")
@@ -378,9 +407,11 @@ def open_with_policy(
         try:
             prefix, verdict, data = _prefetch(response, protocol, budget, max_prefetch_bytes)
         except (OSError, HTTPException) as exc:
-            if _is(exc, "DeadlineExceeded") or _is(exc, "ClientDisconnected"):
+            if any(_is(exc, name) for name in ("DeadlineExceeded", "NoAnswer", "ClientDisconnected")):
                 response.close()
                 release(lease)
+                if ask_again(exc):
+                    continue
                 raise
             prefix, verdict, data = b"", "ended", None
         if verdict == "ok":

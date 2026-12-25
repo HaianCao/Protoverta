@@ -35,6 +35,13 @@ class DeadlineExceeded(TimeoutError):
         )
 
 
+class NoAnswer(TimeoutError):
+    """The provider took the request and then sent nothing at all."""
+
+    def __init__(self) -> None:
+        super().__init__("The provider accepted the request but sent nothing.")
+
+
 class ClientDisconnected(ConnectionAbortedError):
     pass
 
@@ -129,6 +136,7 @@ class RequestBudget:
         self.clock = clock or time.monotonic
         self.io_timeout, self.total_timeout, self.progress_timeout = io_timeout, total_timeout, progress_timeout
         self.started = self.last_progress = self.clock()
+        self._first_byte_by: float | None = None
         self._cancelled = threading.Event()
         self._sockets: list[socket.socket] = []
         self._lock = threading.Lock()
@@ -157,6 +165,16 @@ class RequestBudget:
             raise ClientDisconnected("Local HTTP client disconnected.")
         self.remaining()
 
+    def begin_attempt(self, patience: float | None) -> None:
+        """Time a new attempt; ``patience`` is how long it may send nothing at all."""
+        now = self.clock()
+        self.last_progress = now
+        self._first_byte_by = None if patience is None else now + patience
+
+    def heard(self) -> None:
+        """The provider answers, however slowly; only the usual limits apply now."""
+        self._first_byte_by = None
+
     def remaining(self) -> float:
         if self._cancelled.is_set():
             raise ClientDisconnected("Local HTTP client disconnected.")
@@ -167,7 +185,12 @@ class RequestBudget:
             raise DeadlineExceeded("request_deadline")
         if progress <= 0:
             raise DeadlineExceeded("progress_timeout")
-        return min(self.io_timeout, total, progress)
+        if self._first_byte_by is None:
+            return min(self.io_timeout, total, progress)
+        silence = self._first_byte_by - now
+        if silence <= 0:
+            raise NoAnswer()
+        return min(self.io_timeout, total, progress, silence)
 
     def progress(self) -> None:
         self.remaining()
@@ -182,6 +205,8 @@ class RequestBudget:
             # timeout (or retry a buffered reader already marked timed out).
             total_end = self.started + self.total_timeout
             progress_end = self.last_progress + self.progress_timeout
+            if self._first_byte_by is not None and self._first_byte_by <= min(total_end, progress_end):
+                raise NoAnswer()
             raise DeadlineExceeded("request_deadline" if total_end <= progress_end else "progress_timeout")
 
     def read(self, response: Any, size: int, *, streaming: bool = False) -> bytes:

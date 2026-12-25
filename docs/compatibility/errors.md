@@ -210,7 +210,8 @@ Rules:
 - A stream is read until it produces output. Output is never resent; a stream that fails after output reaches the client as it is.
 - An upstream `x-should-retry` header wins over the class: `false` is never retried, `true` always is.
 - Waits are `delay_seconds` ± `jitter` (a fraction), at least the provider's `Retry-After`, and stop after `max_retries` retries, `max_total_seconds` of waiting or the request's total deadline. A deliberate wait does not count against `progress_timeout`.
-- Local deadlines and client disconnects are never retried. Cancelling the request in the client stops the wait.
+- A provider that takes a streaming request and then goes silent is asked once more. The first attempt is abandoned after 40% of `progress_timeout` (120 s by default) if not a single byte came, or after the whole `progress_timeout` if there were only comments or metadata. It is sent again without a further wait, and the second attempt gets the whole `progress_timeout` in either case, for models that are merely slow. A second silence is reported as `progress_timeout`.
+- Other local deadlines and client disconnects are never retried. Cancelling the request in the client stops the wait.
 - The last failure reaches the client with `x-should-retry: false`, so the client does not retry it again on top. For `give_up_window_seconds` (30 s) after giving up, further failures are answered at once: clients that resend immediately (Codex reconnects, Claude Code resending a 400 with fewer features) do not run another full cycle each.
 - `retry_classes`/`no_retry_classes` add or remove classes; `skip_status` lists statuses that are never retried.
 - `retry_log` (a callable) receives one line per decision with the class, status and provider message; no request content is logged.

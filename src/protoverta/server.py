@@ -56,6 +56,7 @@ from .resources import (
     ClientDisconnected,
     DeadlineExceeded,
     DeadlineInput,
+    NoAnswer,
     RequestBudget,
     StreamLimitError,
     StreamLimits,
@@ -1776,7 +1777,9 @@ def make_handler(
                 cause = exc.reason if isinstance(exc, URLError) else exc
                 self._error(
                     504 if timeout else 502,
-                    f"upstream transport error: {type(exc).__name__}",
+                    str(cause)
+                    if isinstance(cause, DeadlineExceeded | NoAnswer)
+                    else f"upstream transport error: {type(exc).__name__}",
                     protocol,
                     code=cause.kind
                     if isinstance(cause, DeadlineExceeded)
