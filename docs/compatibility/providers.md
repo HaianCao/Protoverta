@@ -101,6 +101,9 @@ output the client cannot represent is omitted, never fabricated.
     with `medium` the request fails with that message (HTTP 400). A capability
     registry record can declare the allowed efforts to reject `medium` before
     any provider call.
+  - NVIDIA screens content. A conversation it refuses fails with HTTP 422
+    "input rejected by content safety screening"; rephrase, or use another
+    model (seen once with `nemotron-3.5-super-vl-120b-a12b`, 2026-12-25).
   - Free endpoints are rate limited per model; HTTP 429 ("Too Many Requests")
     was observed after a few quick requests to `minimax-m3.1-flash`.
   - Image inputs follow each model's own support; only text and tools were

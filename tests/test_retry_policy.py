@@ -46,6 +46,8 @@ OPENROUTER_MESSAGES_400 = {
         (400, OPENROUTER_BAD_MODEL, "model_not_found"),
         (401, AGENTROUTER_CLIENT, "auth"),
         (403, {"error": {"message": "Your input was flagged by the safety system"}}, "content_policy"),
+        (422, {"error": {"message": "input rejected by content safety screening"}}, "content_policy"),
+        (503, {"error": {"message": "content safety screening is temporarily unavailable"}}, "overloaded"),
         (400, NIM_REQUIRED, "invalid_request"),
         (400, OPENROUTER_MESSAGES_400, "invalid_request"),
         (429, {"error": {"message": "too many tokens per minute"}}, "rate_limit"),

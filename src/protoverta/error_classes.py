@@ -76,7 +76,7 @@ _TYPE_CLASSES: dict[str, ErrorClass] = {
     "policy_refusal": "content_policy",
 }
 
-_CONTENT_POLICY = re.compile(r"content (filter|policy|management)|safety system|flagged")
+_CONTENT_POLICY = re.compile(r"content (filter|policy|management|safety)|safety (system|screening)|flagged")
 
 # Ordered: the first matching pattern wins. Patterns are lower-case.
 _MESSAGE_RULES: tuple[tuple[str, ErrorClass], ...] = (

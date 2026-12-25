@@ -8,6 +8,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 ## [Unreleased]
 
 ### Fixed
+- A request refused by NVIDIA's content safety screening is reported at once. It
+  was sent again up to ten times, so the client seemed to hang for minutes.
 - Requests to providers now carry the name `Protoverta/<version>`. Several
   providers' website firewalls block Python's default name (Cloudflare error
   1010), which looked like a rejected key.
