@@ -13,7 +13,6 @@ None of these scripts are part of the installed package. Most run offline agains
 | `check_coverage.py`, `coverage_subprocess_guard.py` | Coverage across source suites and CLI child processes |
 | `check_test_report.py`, `gateway_test_guard.py` | JUnit evidence is present and gateway tests did not skip |
 | `check_launcher_sync.py` | Modules shared verbatim by CodexApter and ClaudApter have not drifted |
-| `check_web_runtime.cjs` | Inline setup-page runtime controls with a minimal DOM |
 | `validate_ecosystem.py` | Core and both launchers built, installed and wired together (ecosystem workflow) |
 | `validate_upgrade.py` | A previous Protoverta wheel upgrades to the current build with configs intact |
 | `compatibility_snapshot.py` | Payload-free version and source identity for a validation run |

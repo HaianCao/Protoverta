@@ -15,14 +15,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 
-def open_more_settings(page):
-    """Newer setup pages keep optional fields in one collapsed "More settings" section."""
-    if page.locator("#moreSettings").count():
-        page.locator("#moreSettings").evaluate("(el) => el.open = true")
-    if page.locator("#advancedGateway").count():
-        page.locator("#advancedGateway").evaluate("(el) => el.open = true")
-
-
 def run(
     source: Path,
     package: str,
@@ -142,64 +134,43 @@ def run(
                     assert loaded is not None
                     policy = loaded.headers.get("content-security-policy", "")
                     assert "default-src 'none'" in policy and "'unsafe-eval'" not in policy
-                    select = "#providerSelect" if codex else "#provider"
-                    # Without providers the selector may be hidden; it must still exist.
-                    page.locator(select).wait_for(state="attached")
-                    assert page.locator(select).is_disabled()
+                    select = "#providerSelect"
+                    native = "responses" if codex else "messages"
                     # With nothing configured the form is already open.
                     expect(page.locator("#baseUrl")).to_be_focused()
                     expect(page.locator("#modelPanel")).to_be_hidden()
-                    # Name, ID, authentication and mode sit under "Advanced: connection details".
-                    open_more_settings(page)
-                    page.locator("#connectionDetails summary").click()
-                    page.locator("#providerId" if codex else "#id").fill("fixture")
-                    page.locator("#displayName").fill("Fixture <b>Provider</b>")
+                    page.locator("#moreSettings summary").click()
                     page.locator("#baseUrl").fill("https://example.invalid/v1")
-                    assert page.locator("#agentPolicy").input_value() == "selected"
-                    if codex:
-                        page.locator("#providerProtocol").select_option("chat")
-                        assert page.locator("#upstreamReasoning").input_value() == "auto"
-                        expect(page.locator("#publicReasoning")).to_be_hidden()
-                        page.locator("#reasoningSettings summary").click()
-                        page.locator("#upstreamReasoning").select_option("provider_default")
-                        expect(page.locator("#publicReasoning")).to_be_visible()
-                        page.locator("#publicReasoning").check()
-                        expect(page.locator("#publicReasoning")).to_be_checked()
-                        page.locator("#publicReasoning").uncheck()
-                        page.locator("#upstreamReasoning").select_option("auto")
-                        expect(page.locator("#publicReasoning")).to_be_hidden()
-                        page.locator("#useGateway").check()
-                    else:
-                        page.locator("#protocol").select_option("chat")
-                        assert page.locator("#upstreamReasoning").input_value() == "auto"
-                        assert page.locator("#executionMode").input_value() == "gateway"
+                    assert page.locator("#displayName").input_value() == "Example"
+                    page.locator("#displayName").fill("Fixture <b>Provider</b>")
+                    page.locator("#protocol").select_option("chat")
+                    expect(page.locator("#subagentModel")).to_be_visible(visible=not codex)
                     page.locator("#apiKey").fill("synthetic-browser-key")
-                    page.locator("#gatewayRuntimeFields").evaluate("(el) => el.closest('details').open = true")
-                    page.locator("#runtime_retry_attempts").fill("2")
                     with page.expect_response(
                         lambda response: "/api/provider" in response.url and response.request.method == "POST"
                     ) as saved:
-                        page.locator("#saveProvider" if codex else "#providerForm button[type=submit]").click()
+                        page.locator("#saveProvider").click()
                     assert saved.value.ok
                     expect(page.locator(select + " option")).to_have_count(1)
-                    expect(page.locator("#reasoning" if codex else "#effort")).to_be_enabled()
+                    expect(page.locator("#effort")).to_be_enabled()
                     assert page.locator(select + " option").inner_text() == "Fixture <b>Provider</b>"
                     assert page.locator(select + " b").count() == 0
-                    model = "#modelInput" if codex else "#model"
+                    model = "#modelInput"
                     page.locator(model).fill("")
                     # Locator assertions retry without page-context eval, which
                     # the real setup CSP intentionally disallows.
-                    expect(page.locator(".model-option")).to_have_count(20)
+                    expect(page.locator(".model")).to_have_count(20)
                     page.locator(model).fill("model-19")
-                    expect(page.locator(".model-option")).to_have_count(1)
+                    # An exact ID stays in the full list, highlighted.
+                    expect(page.locator('.model[aria-selected="true"]')).to_have_count(1)
                     page.locator(model).fill("Nineteen")
-                    expect(page.locator(".model-option")).to_have_count(1)
-                    assert page.locator(".model-option em").count() == 0
-                    page.locator(".model-option").click()
+                    expect(page.locator(".model")).to_have_count(1)
+                    assert page.locator(".model em").count() == 0
+                    page.locator(".model").click()
                     assert page.locator(model).input_value() == "model-19"
                     expect(page.locator("#modelStatus")).to_be_empty()
                     with page.expect_response(lambda response: "/api/default" in response.url):
-                        page.get_by_role("button", name="Save as default", exact=True).click()
+                        page.get_by_role("button", name="Save without running", exact=True).click()
                     # Reopen the authenticated setup URL; the app deliberately
                     # removes the bootstrap token from browser history.
                     page.goto(url)
@@ -213,58 +184,43 @@ def run(
                     )
                     page.goto(url)
                     page.locator(model).fill("")
-                    expect(page.locator(".empty")).to_contain_text("No model list")
+                    expect(page.locator("#catalogHint")).to_contain_text("No model list yet")
                     page.locator(model).fill("manual-empty-catalog")
-                    expect(page.locator("#runBtn" if codex else "#run")).to_be_enabled()
+                    expect(page.locator("#runBtn")).to_be_enabled()
                     page.unroute("**/api/models**")
-                    page.locator("#editBtn" if codex else "#edit").click()
+                    page.locator("#editBtn").click()
                     page.locator("#displayName").focus()
                     page.keyboard.press("Escape")
-                    assert page.locator("#providerForm").evaluate("el => el.classList.contains('hidden')")
-                    assert page.evaluate("document.activeElement.id") == ("editBtn" if codex else "edit")
-                    page.locator("#editBtn" if codex else "#edit").click()
+                    assert page.locator("#providerForm").is_hidden()
+                    assert page.evaluate("document.activeElement.id") == "editBtn"
+                    page.locator("#editBtn").click()
                     assert page.locator("#baseUrl").input_value() == "https://example.invalid/v1"
-                    assert page.locator("#authMode").input_value() == "bearer"
-                    assert page.locator("#runtime_retry_attempts").input_value() == "2"
-                    open_more_settings(page)
-                    page.locator("#agentSettings summary").click()
-                    assert page.locator("#agentPolicy").input_value() == "selected"
-                    page.locator("#agentPolicy").select_option("custom")
-                    page.locator("#agent_default").fill("fixture-worker")
-                    if codex:
-                        page.locator("#agentEffort").select_option("low")
-                    else:
-                        page.locator("#agent_haiku").fill("fixture-fast")
-                    page.locator("#agentPolicy").select_option("inherit")
-                    expect(page.locator("#agentCustom")).to_be_hidden()
-                    page.locator("#agentPolicy").select_option("custom")
-                    assert page.locator("#agent_default").input_value() == "fixture-worker"
+                    page.locator("#moreSettings summary").click()
+                    page.locator("#protocol").select_option(native)
+                    expect(page.locator("#subagentModel")).to_be_visible()
+                    page.locator("#subagentModel").fill("fixture-worker")
+                    page.locator("#contextWindow").fill("64000")
                     if screenshots:
                         screenshots.mkdir(parents=True, exist_ok=True)
-                        page.screenshot(path=str(screenshots / (package + "-agent-editor.png")), full_page=True)
-                    open_more_settings(page)
-                    page.locator("#connectionDetails").evaluate("(el) => el.open = true")
-                    page.locator("#authMode").select_option("api_key")
+                        page.screenshot(path=str(screenshots / (package + "-more-settings.png")), full_page=True)
                     with page.expect_response(
                         lambda response: "/api/provider" in response.url and response.request.method == "POST"
                     ) as saved:
                         # Same-task assertions cannot race the HTTP response: both
                         # model entry and Run must stay disabled until save settles.
                         assert page.evaluate(
-                            """codex => {
-                            if (codex) document.querySelector('#saveProvider').click();
-                            else document.querySelector('#providerForm').requestSubmit();
-                            return document.querySelector(codex ? '#modelInput' : '#model').disabled
-                                && document.querySelector(codex ? '#runBtn' : '#run').disabled;
-                        }""",
-                            codex,
+                            """() => {
+                            document.querySelector('#saveProvider').click();
+                            return document.querySelector('#modelInput').disabled
+                                && document.querySelector('#runBtn').disabled;
+                        }"""
                         )
                     assert saved.value.ok
-                    expect(page.locator("#agentPolicyHint")).to_contain_text("fixture-worker")
+                    expect(page.locator(model)).to_be_enabled()
                     page.locator(model).fill("manual-model")
                     page.route("**/api/models**", lambda route: route.abort())
-                    page.locator("#refreshBtn" if codex else "#refresh").click()
-                    expect(page.locator("#refreshBtn" if codex else "#refresh")).to_be_enabled()
+                    page.locator("#refreshBtn").click()
+                    expect(page.locator("#refreshBtn")).to_be_enabled()
                     assert page.locator(model).is_enabled()
                     assert page.locator(model).input_value() == "manual-model"
                     page.unroute("**/api/models**")
@@ -289,7 +245,7 @@ def run(
                         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
                         page.screenshot(path=str(screenshots / (package + "-mobile.png")), full_page=True)
                     with page.expect_response(lambda response: "/api/run" in response.url) as started:
-                        page.locator("#runBtn" if codex else "#run").click()
+                        page.locator("#runBtn").click()
                     assert started.value.ok
                     if foreground:
                         foreground.release_after_ready(url, worker)
@@ -298,18 +254,18 @@ def run(
                     if foreground:
                         assert foreground.exit_codes == [7]
                         assert (root / "child-finished").is_file()
-                    restored = config_module.load(config.path).providers["fixture"]
                     saved_config = config_module.load(config.path)
-                    assert (saved_config.defaults.model if codex else saved_config.default_model) == "model-19", (
-                        "Run must not overwrite an explicitly saved default"
+                    restored = saved_config.providers["fixture_b_provider_b"]
+                    assert (saved_config.defaults.model if codex else saved_config.default_model) == "manual-model", (
+                        "Run must remember the chosen model"
                     )
-                    assert restored.auth_mode == "api_key"
-                    assert restored.gateway_runtime["retry_attempts"] == 2
-                    assert restored.agent_models == (
-                        {"policy": "custom", "default": "fixture-worker", "effort": "low"}
-                        if codex
-                        else {"policy": "custom", "default": "fixture-worker", "haiku": "fixture-fast"}
-                    )
+                    assert restored.protocol == native
+                    assert restored.model_limits == {"context_window": 64000}
+                    assert restored.agent_models == {
+                        "policy": "custom",
+                        "default": "fixture-worker",
+                        **({"effort": "medium"} if codex else {}),
+                    }
                     assert not errors, errors
                     return {
                         "package": package,
