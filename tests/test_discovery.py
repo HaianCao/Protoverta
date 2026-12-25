@@ -387,3 +387,19 @@ def test_catalog_invalid_entries_value_is_checked():
     with pytest.raises(ValueError, match="invalid_entries"):
         CatalogPolicy(invalid_entries="ignore")
     assert fetch_catalog("https://example.test/v1", {}, upstream_open=pages([{"data": [{"id": "x"}]}])).skipped == 0
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        [{"id": "a"}, {"id": "b"}],
+        {"data": [{"id": "a"}, {"id": "b"}], "has_more": True},
+        {"data": [{"id": "a"}, {"id": "b"}, {"id": "a", "display_name": "The same model again"}]},
+    ],
+)
+def test_catalog_skip_mode_reads_lists_that_differ_from_the_openai_format(body):
+    policy = CatalogPolicy(invalid_entries="skip")
+    result = fetch_catalog("https://example.test/v1", {}, policy, upstream_open=pages([body]))
+    assert [(model.id, model.display_name) for model in result] == [("a", "a"), ("b", "b")]
+    with pytest.raises(CatalogError):
+        fetch_catalog("https://example.test/v1", {}, upstream_open=pages([body]))

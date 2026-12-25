@@ -229,7 +229,8 @@ def parse_page(
     """Validate one catalog page against ``policy``; return its models and the next-page cursor (or ``None``).
 
     With ``policy.invalid_entries == "skip"``, ``counts`` (a dict, if given)
-    accumulates the number of ``skipped`` entries and ``dropped_fields``.
+    accumulates the number of ``skipped`` entries and ``dropped_fields``. A body
+    that is itself the list is read as well.
     """
     skip = policy.invalid_entries == "skip"
     counts = {} if counts is None else counts
@@ -241,7 +242,8 @@ def parse_page(
             raise CatalogError(message)
         counts["dropped_fields"] += 1
 
-    data = _field(body, policy.collection_field) if policy.collection_field else body
+    bare = policy.collection_field is None or (skip and isinstance(body, list))
+    data = body if bare else _field(body, policy.collection_field)
     if not isinstance(data, list):
         raise CatalogError("model catalog must contain a data array")
     result = []
@@ -275,6 +277,8 @@ def parse_page(
             modalities = []
         result.append(ModelInfo(identifier, name, numbers[0], numbers[1], tuple(dict.fromkeys(modalities))))
     has_more = body.get("has_more", False) if isinstance(body, dict) else False
+    if skip and policy.pagination == "none":
+        has_more = False
     if type(has_more) is not bool:
         raise CatalogError("catalog has_more must be boolean")
     if has_more and policy.pagination not in ("after_id", "numbered"):
@@ -372,9 +376,8 @@ def fetch_catalog(
             budget.remaining()
             for item in entries:
                 budget.remaining()
-                if item.id in models and models[item.id] != item:
+                if models.setdefault(item.id, item) != item and policy.invalid_entries == "reject":
                     raise CatalogError("conflicting model metadata across catalog pages")
-                models[item.id] = item
                 if len(models) > policy.max_models:
                     raise CatalogError("catalog exceeds model count limit")
             if cursor is None:
