@@ -303,3 +303,12 @@ def test_a_damaged_picture_or_pdf_becomes_a_note(target, kind, media, data, kept
     from_codex = codex([{"type": "message", "role": "user", "content": content}], target)
     for body in map(json.dumps, (from_claude, from_codex)):
         assert (kept in body and "not available" not in body) if kept else "is not available" in body
+
+
+def test_an_unknown_detail_or_leading_bytes_do_not_cost_the_content():
+    pdf = base64.b64encode(b"\xef\xbb\xbf\n%PDF-1.7 " + b"0" * 50).decode()
+    picture = {"type": "input_image", "image_url": f"data:image/png;base64,{PNG}", "detail": "medium"}
+    file = {"type": "input_file", "file_data": f"data:application/pdf;base64,{pdf}"}
+    sent = json.dumps(codex([{"type": "message", "role": "user", "content": [picture, file]}]))
+    assert PNG in sent and pdf in sent
+    assert "medium" not in sent

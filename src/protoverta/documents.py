@@ -73,6 +73,6 @@ def decode_pdf(block: Any, source: str) -> PDF:
         raw = base64.b64decode(data, validate=True)
     except (ValueError, binascii.Error):
         raise ConversionError("invalid PDF base64") from None
-    if not raw.startswith(b"%PDF-"):
+    if b"%PDF-" not in raw[:1024]:  # Readers accept a few bytes in front of the header.
         raise ConversionError("inline data is not a PDF header")
     return PDF(data, filename)

@@ -197,9 +197,10 @@ def _codex_content(value: Any, target: Protocol) -> Any:
         elif kind == "refusal":
             blocks.append({"type": "output_text", "text": text_or_empty(block.get("refusal"))})
         elif kind == "input_image" and _readable(
-            image := {**_fields(block, "type", "detail"), "image_url": _data_url(block.get("image_url"))}, "responses"
+            image := {"type": kind, "image_url": _data_url(block.get("image_url"))}, "responses"
         ):
-            blocks.append(image)
+            detailed = {**image, **_fields(block, "detail")}
+            blocks.append(detailed if _readable(detailed, "responses") else image)
         elif kind == "input_file" and _readable(
             file := {"type": kind, "file_data": _data_url(block.get("file_data"))}, "responses"
         ):
