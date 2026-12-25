@@ -25,6 +25,7 @@ from typing import Any
 from .core import ConversionError, Protocol, _arguments
 from .errors import UnsupportedFeatureError
 from .formats import _portable_schema
+from .json_shapes import as_json, dicts, text_or_empty
 from .tool_order import order_tool_results
 
 _EFFORTS = {
@@ -45,18 +46,6 @@ def _fields(value: dict[str, Any], *names: str) -> dict[str, Any]:
     return {name: value[name] for name in names if name in value}
 
 
-def _dicts(value: Any) -> list[dict[str, Any]]:
-    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
-
-
-def _text(value: Any) -> str:
-    return value if isinstance(value, str) else ""
-
-
-def _as_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False)
-
-
 def portable_effort(effort: Any) -> str | None:
     """The nearest effort level every protocol defines; None leaves it to the provider."""
     return _EFFORTS.get(effort) if isinstance(effort, str) else None
@@ -68,13 +57,13 @@ def valid_arguments(value: Any) -> str:
     The CLI has already told the model about the broken call. Providers refuse
     the history unless the input parses, so the original text is kept inside.
     """
-    raw = value if isinstance(value, str) else _as_json({} if value is None else value)
+    raw = value if isinstance(value, str) else as_json({} if value is None else value)
     if not raw.strip():
         return "{}"
     try:
         return _arguments(raw, "arguments")
     except ConversionError:
-        return _as_json({"invalid_arguments": raw})
+        return as_json({"invalid_arguments": raw})
 
 
 def scrub_unicode(raw: bytes) -> bytes:
@@ -133,8 +122,8 @@ def conversation_call_ids(*bodies: dict[str, Any]) -> set[str]:
     """Every call ID in these requests, whatever their protocol."""
     found: set[str] = set()
     for body in bodies:
-        for item in _dicts(body.get("messages")) + _dicts(body.get("input")):
-            for part in [item, *_dicts(item.get("content")), *_dicts(item.get("tool_calls"))]:
+        for item in dicts(body.get("messages")) + dicts(body.get("input")):
+            for part in [item, *dicts(item.get("content")), *dicts(item.get("tool_calls"))]:
                 found.update(part[key] for key in ("id", "call_id") if isinstance(part.get(key), str))
     return found
 
@@ -172,12 +161,12 @@ def _codex_content(value: Any, target: Protocol) -> Any:
     if not isinstance(value, list):
         return value
     blocks: list[dict[str, Any]] = []
-    for block in _dicts(value):
+    for block in dicts(value):
         kind = block.get("type")
         if kind in ("input_text", "output_text", "text"):
-            blocks.append({"type": "input_text" if kind == "text" else kind, "text": _text(block.get("text"))})
+            blocks.append({"type": "input_text" if kind == "text" else kind, "text": text_or_empty(block.get("text"))})
         elif kind == "refusal":
-            blocks.append({"type": "output_text", "text": _text(block.get("refusal"))})
+            blocks.append({"type": "output_text", "text": text_or_empty(block.get("refusal"))})
         elif kind == "input_image" and block.get("image_url"):
             blocks.append(_fields(block, "type", "image_url", "detail"))
         elif kind == "input_file" and block.get("file_data"):
@@ -190,7 +179,7 @@ def _codex_content(value: Any, target: Protocol) -> Any:
 
 def _codex_function(tool: dict[str, Any], *, nested: bool = False) -> dict[str, Any]:
     result = _fields(tool, *_FUNCTION)
-    result["description"] = _text(tool.get("description"))
+    result["description"] = text_or_empty(tool.get("description"))
     if not isinstance(result.get("parameters"), dict):
         result["parameters"] = {"type": "object", "properties": {}}
     if nested or result.get("strict") is None:
@@ -202,7 +191,7 @@ def _codex_tools(value: Any, *, custom: bool, search: bool) -> list[dict[str, An
     """The callable tools; hosted ones run at their own provider only."""
     tools: list[dict[str, Any]] = []
     seen: set[tuple[Any, Any]] = set()
-    for tool in _dicts(value):
+    for tool in dicts(value):
         kind = tool.get("type")
         if (kind, tool.get("name")) in seen:
             continue
@@ -212,11 +201,11 @@ def _codex_tools(value: Any, *, custom: bool, search: bool) -> list[dict[str, An
         elif kind == "namespace":
             children = [
                 _codex_function(child, nested=True) if not search else child
-                for child in _dicts(tool.get("tools"))
+                for child in dicts(tool.get("tools"))
                 if search or child.get("type") == "function"
             ]
             if children:
-                tools.append({**_fields(tool, "type", "name"), "description": _text(tool.get("description"))})
+                tools.append({**_fields(tool, "type", "name"), "description": text_or_empty(tool.get("description"))})
                 tools[-1]["tools"] = children
         elif kind == "custom" and custom or kind == "tool_search" and search:
             tools.append(tool)
@@ -237,7 +226,7 @@ def _codex_call(item: dict[str, Any], call_id: str, *, custom: bool) -> dict[str
     call = {
         "type": "function_call",
         "call_id": call_id,
-        "name": _NOT_IN_NAME.sub("_", _text(name).strip()) or "unknown_tool",
+        "name": _NOT_IN_NAME.sub("_", text_or_empty(name).strip()) or "unknown_tool",
         "arguments": valid_arguments(arguments),
     }
     if isinstance(item.get("namespace"), str) and item["namespace"]:
@@ -247,9 +236,9 @@ def _codex_call(item: dict[str, Any], call_id: str, *, custom: bool) -> dict[str
 
 def _codex_output(item: dict[str, Any], target: Protocol) -> Any:
     if item["type"] == "tool_search_output":
-        return _as_json(item.get("tools"))
+        return as_json(item.get("tools"))
     output = _codex_content(item.get("output"), target)
-    return output if isinstance(output, str | list) else _as_json(output)
+    return output if isinstance(output, str | list) else as_json(output)
 
 
 def _codex_items(value: list[Any], target: Protocol, *, custom: bool, search: bool) -> list[Any]:
@@ -284,7 +273,10 @@ def _codex_items(value: list[Any], target: Protocol, *, custom: bool, search: bo
                 label = {"type": "input_text", "text": "[Result of an earlier tool call]"}
                 items.append({"type": "message", "role": "user", "content": [label, *blocks]})
         elif kind == "agent_message":
-            label = {"type": "input_text", "text": f"[Message from {_text(item.get('author')) or 'another agent'}]"}
+            label = {
+                "type": "input_text",
+                "text": f"[Message from {text_or_empty(item.get('author')) or 'another agent'}]",
+            }
             blocks = _codex_content(item.get("content"), target)
             items.append(
                 {"type": "message", "role": "user", "content": [label, *(blocks if isinstance(blocks, list) else [])]}
@@ -316,10 +308,10 @@ def clean_codex_request(body: dict[str, Any], target: Protocol, *, search: bool 
     custom = target == Protocol.CHAT and body.get("stream") is not True
     items = result.get("input")
     if "tools" in result or isinstance(items, list):
-        offered = _dicts(result.get("tools"))
-        for item in _dicts(items):
+        offered = dicts(result.get("tools"))
+        for item in dicts(items):
             if item.get("type") == "additional_tools":
-                offered += _dicts(item.get("tools"))
+                offered += dicts(item.get("tools"))
         tools = _codex_tools(offered, custom=custom, search=search)
         if tools or "tools" in result:
             result["tools"] = tools
@@ -327,7 +319,7 @@ def clean_codex_request(body: dict[str, Any], target: Protocol, *, search: bool 
         result["input"] = _codex_items(items, target, custom=custom, search=search)
         order_tool_results(result, Protocol.RESPONSES)
     choice = result.get("tool_choice")
-    names = {tool.get("name") for tool in _dicts(result.get("tools"))}
+    names = {tool.get("name") for tool in dicts(result.get("tools"))}
     if isinstance(choice, dict) and choice.get("namespace") is None and choice.get("name") not in names:
         result["tool_choice"] = "auto"
     if not result.get("tools"):
@@ -364,7 +356,7 @@ _CLAUDE_FIELDS = (
 _ERROR_PREFIX = "[Tool execution error]\n"
 
 
-def _note(text: str) -> dict[str, Any]:
+def note_block(text: str) -> dict[str, Any]:
     return {"type": "text", "text": text}
 
 
@@ -372,55 +364,57 @@ def _document(block: dict[str, Any]) -> list[dict[str, Any]]:
     """A PDF as a PDF; text documents as text."""
     raw = block.get("source")
     source: dict[str, Any] = raw if isinstance(raw, dict) else {}
-    title = _text(block.get("title"))
+    title = text_or_empty(block.get("title"))
     kind = source.get("type")
     if kind == "base64" and source.get("media_type") == "application/pdf":
         return [{"type": "document", "source": _fields(source, "type", "media_type", "data")}]
     if kind == "text":
-        text = _text(source.get("data"))
+        text = text_or_empty(source.get("data"))
     elif kind == "content":
         content = source.get("content")
         if not isinstance(content, str):
-            return ([_note(title)] if title else []) + _claude_blocks(content)
+            return ([note_block(title)] if title else []) + claude_blocks(content)
         text = content
     else:
-        return [_note(f"[Document {title} is not available on this connection]".replace("  ", " "))]
-    return [_note(f"{title}\n{text}" if title else text)]
+        return [note_block(f"[Document {title} is not available on this connection]".replace("  ", " "))]
+    return [note_block(f"{title}\n{text}" if title else text)]
 
 
-def _claude_blocks(value: Any) -> list[dict[str, Any]]:
+def claude_blocks(value: Any) -> list[dict[str, Any]]:
     """Content blocks without calls, thinking or anything only Anthropic can read."""
     if isinstance(value, str):
-        return [_note(value)]
+        return [note_block(value)]
     blocks: list[dict[str, Any]] = []
-    for block in _dicts(value):
+    for block in dicts(value):
         kind = block.get("type")
         if kind == "text":
-            blocks.append(_note(_text(block.get("text"))))
+            blocks.append(note_block(text_or_empty(block.get("text"))))
         elif kind == "image":
             raw = block.get("source")
             source: dict[str, Any] = raw if isinstance(raw, dict) else {}
             if source.get("type") in ("base64", "url"):
                 blocks.append({"type": "image", "source": _fields(source, "type", "media_type", "data", "url")})
             else:
-                blocks.append(_note("[Picture is not available on this connection]"))
+                blocks.append(note_block("[Picture is not available on this connection]"))
         elif kind == "document":
             blocks += _document(block)
         elif kind == "search_result":
-            heading = " - ".join(part for part in (_text(block.get("title")), _text(block.get("source"))) if part)
-            blocks += [_note(heading), *_claude_blocks(block.get("content"))]
+            heading = " - ".join(
+                part for part in (text_or_empty(block.get("title")), text_or_empty(block.get("source"))) if part
+            )
+            blocks += [note_block(heading), *claude_blocks(block.get("content"))]
         elif kind == "tool_reference":
-            blocks.append(_note(f"The tool {_text(block.get('tool_name'))} is available."))
+            blocks.append(note_block(f"The tool {text_or_empty(block.get('tool_name'))} is available."))
         elif kind == "compaction" and block.get("content"):
-            blocks += _claude_blocks(block["content"])
+            blocks += claude_blocks(block["content"])
     return blocks
 
 
 def _tool_result(block: dict[str, Any], call_id: str) -> dict[str, Any]:
     value = block.get("content")
-    content: Any = value if isinstance(value, str) else _claude_blocks(value) or ""
+    content: Any = value if isinstance(value, str) else claude_blocks(value) or ""
     if block.get("is_error") is True:
-        content = _ERROR_PREFIX + content if isinstance(content, str) else [_note(_ERROR_PREFIX), *content]
+        content = _ERROR_PREFIX + content if isinstance(content, str) else [note_block(_ERROR_PREFIX), *content]
     return {"type": "tool_result", "tool_use_id": call_id, "content": content}
 
 
@@ -438,11 +432,11 @@ def _claude_messages(value: list[Any], target: Protocol) -> list[Any]:
             messages.append(_fields(message, "role", "content"))
             continue
         blocks: list[dict[str, Any]] = []
-        for block in _dicts(content):
+        for block in dicts(content):
             kind = block.get("type")
             if kind == "tool_use" and message.get("role") == "assistant":
                 arguments = json.loads(valid_arguments(block.get("input")))
-                name = _text(block.get("name")) or "unknown_tool"
+                name = text_or_empty(block.get("name")) or "unknown_tool"
                 blocks.append({"type": kind, "id": ids.call(block.get("id")), "name": name, "input": arguments})
             elif kind == "tool_result":
                 call_id = ids.result(block.get("tool_use_id"))
@@ -450,9 +444,9 @@ def _claude_messages(value: list[Any], target: Protocol) -> list[Any]:
                 if call_id is not None:
                     blocks.append(result)
                 else:
-                    blocks += [_note("[Result of an earlier tool call]"), *_claude_blocks(result["content"])]
+                    blocks += [note_block("[Result of an earlier tool call]"), *claude_blocks(result["content"])]
             else:
-                blocks += _claude_blocks([block])
+                blocks += claude_blocks([block])
         if blocks or not content:
             messages.append({"role": message.get("role"), "content": blocks})
     return _answer_open_calls(messages, ids.unanswered())
@@ -475,25 +469,25 @@ def _answer_open_calls(messages: list[Any], unanswered: set[str]) -> list[Any]:
         if role == "assistant":
             missing += [
                 {"type": "tool_result", "tool_use_id": block["id"], "content": _NO_RESULT}
-                for block in _dicts(message.get("content"))
+                for block in dicts(message.get("content"))
                 if block.get("type") == "tool_use" and block["id"] in unanswered
             ]
     return [*completed, {"role": "user", "content": missing}] if missing else completed
 
 
 def _content_list(content: Any) -> list[Any]:
-    return content if isinstance(content, list) else [_note(_text(content))]
+    return content if isinstance(content, list) else [note_block(text_or_empty(content))]
 
 
 def _claude_tools(value: Any) -> list[dict[str, Any]]:
     tools = []
-    for tool in _dicts(value):
+    for tool in dicts(value):
         if not isinstance(tool.get("input_schema"), dict):
             raise ConversionError(
-                f"{_text(tool.get('name')) or 'this tool'} runs on Anthropic's servers and is not available on this connection"
+                f"{text_or_empty(tool.get('name')) or 'this tool'} runs on Anthropic's servers and is not available on this connection"
             )
         result = _fields(tool, "name", "input_schema")
-        result["description"] = _text(tool.get("description"))
+        result["description"] = text_or_empty(tool.get("description"))
         if tool.get("strict") is True and _is_portable(tool["input_schema"]):
             result["strict"] = True
         tools.append(result)
@@ -513,7 +507,7 @@ def prepare_claude_request(body: dict[str, Any], target: Protocol = Protocol.CHA
     result = copy.deepcopy(_fields(body, *_CLAUDE_FIELDS))
     system = result.get("system")
     if isinstance(system, list):
-        result["system"] = _claude_blocks(system)
+        result["system"] = claude_blocks(system)
     if isinstance(result.get("messages"), list):
         result["messages"] = _claude_messages(result["messages"], target)
         order_tool_results(result, Protocol.MESSAGES)
@@ -529,7 +523,9 @@ def prepare_claude_request(body: dict[str, Any], target: Protocol = Protocol.CHA
                 kept["format"] = _fields(wanted, "type", "schema")
             else:
                 # Providers differ in the schema features they enforce, so ask in words.
-                rule = _note(f"Answer with JSON only, following this JSON schema:\n{_as_json(wanted.get('schema'))}")
+                rule = note_block(
+                    f"Answer with JSON only, following this JSON schema:\n{as_json(wanted.get('schema'))}"
+                )
                 result["system"] = [*(_content_list(result["system"]) if result.get("system") else []), rule]
         if kept:
             result["output_config"] = kept

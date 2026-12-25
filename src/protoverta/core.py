@@ -895,6 +895,18 @@ def _check_turns(request: Request, target: Protocol, *, messages_mid_system: boo
         raise ConversionError("cross-protocol custom-tool streaming is not verified")
     if request.stop_sequences is not None and target == Protocol.RESPONSES:
         raise ConversionError("Responses has no equivalent stop-sequence setting")
+    _check_tools(request, target)
+    if target == Protocol.MESSAGES:
+        _check_instruction_roles(request.turns, messages_mid_system=messages_mid_system)
+    calls: set[str] = set()
+    results: set[str] = set()
+    for turn in request.turns:
+        _check_parts(turn, target)
+        _check_call_ids(turn, calls, results)
+
+
+def _check_tools(request: Request, target: Protocol) -> None:
+    """Check the declared tools and the choice among them."""
     names = [tool["name"] for tool in request.tools]
     wire_names = names + [part.name for turn in request.turns for part in turn.parts if part.kind == "tool_call"]
     _check_function_names(wire_names, target)
@@ -909,67 +921,74 @@ def _check_turns(request: Request, target: Protocol, *, messages_mid_system: boo
         raise ConversionError("forced tool_choice type does not match its definition")
     if request.tool_choice == "required" and not names:
         raise ConversionError("required tool_choice requires function tools")
-    if target == Protocol.MESSAGES:
-        seen_conversation = False
-        for turn in request.turns:
-            if turn.role in {"system", "developer"}:
-                if (seen_conversation and not messages_mid_system) or turn.role == "developer":
-                    raise ConversionError("Messages cannot preserve developer or mid-conversation instruction roles")
-            else:
-                seen_conversation = True
-        if messages_mid_system:
-            _check_mid_system_placement(request.turns)
-    calls: set[str] = set()
-    results: set[str] = set()
-    for turn in request.turns:
-        seen_ordinary = False
-        for part in turn.parts:
-            if part.kind == "tool_call" and turn.role != "assistant":
-                raise ConversionError("tool calls require the assistant role")
-            if part.kind == "tool_result" and turn.role != "user":
-                raise ConversionError("tool results require the user/tool-result role")
-            if (
-                part.result_parts is not None
-                and target == Protocol.CHAT
-                and any(item.kind in {"image", "document"} for item in part.result_parts)
-            ):
-                raise ConversionError(
-                    "Chat cannot preserve image-bearing or PDF tool results without relocating their role"
-                )
-            if part.kind == "reasoning_text":
-                if target == Protocol.MESSAGES or turn.role != "assistant" or seen_ordinary:
-                    raise ConversionError(
-                        "unsigned public reasoning requires a Chat/Responses assistant prefix; Messages signatures cannot be fabricated"
-                    )
-            else:
-                seen_ordinary = True
-        if any(part.kind in {"image", "document"} for part in turn.parts) and (
-            turn.role != "user"
-            or any(part.kind not in {"text", "image", "document", "tool_result"} for part in turn.parts)
+
+
+def _check_instruction_roles(turns: list[Turn], *, messages_mid_system: bool) -> None:
+    """Refuse instructions the Messages API has no place for."""
+    seen_conversation = False
+    for turn in turns:
+        if turn.role in {"system", "developer"}:
+            if (seen_conversation and not messages_mid_system) or turn.role == "developer":
+                raise ConversionError("Messages cannot preserve developer or mid-conversation instruction roles")
+        else:
+            seen_conversation = True
+    if messages_mid_system:
+        _check_mid_system_placement(turns)
+
+
+def _check_parts(turn: Turn, target: Protocol) -> None:
+    """Check that one turn holds only what its role and the target allow."""
+    seen_ordinary = False
+    for part in turn.parts:
+        if part.kind == "tool_call" and turn.role != "assistant":
+            raise ConversionError("tool calls require the assistant role")
+        if part.kind == "tool_result" and turn.role != "user":
+            raise ConversionError("tool results require the user/tool-result role")
+        if (
+            part.result_parts is not None
+            and target == Protocol.CHAT
+            and any(item.kind in {"image", "document"} for item in part.result_parts)
         ):
-            raise ConversionError("portable images require a user message")
-        if target == Protocol.CHAT:
-            seen_tool_call = False
-            for part in turn.parts:
-                if part.kind == "tool_call":
-                    seen_tool_call = True
-                elif part.kind == "text" and seen_tool_call:
-                    raise ConversionError("text after a tool call cannot be preserved in this target protocol")
+            raise ConversionError(
+                "Chat cannot preserve image-bearing or PDF tool results without relocating their role"
+            )
+        if part.kind == "reasoning_text":
+            if target == Protocol.MESSAGES or turn.role != "assistant" or seen_ordinary:
+                raise ConversionError(
+                    "unsigned public reasoning requires a Chat/Responses assistant prefix; Messages signatures cannot be fabricated"
+                )
+        else:
+            seen_ordinary = True
+    if any(part.kind in {"image", "document"} for part in turn.parts) and (
+        turn.role != "user" or any(part.kind not in {"text", "image", "document", "tool_result"} for part in turn.parts)
+    ):
+        raise ConversionError("portable images require a user message")
+    if target == Protocol.CHAT:
+        seen_tool_call = False
         for part in turn.parts:
             if part.kind == "tool_call":
-                if not part.call_id:
-                    raise ConversionError("empty tool call ID")
-                if part.call_id in calls:
-                    raise ConversionError("duplicate tool call ID")
-                calls.add(part.call_id)
-            elif part.kind == "tool_result":
-                if not part.call_id:
-                    raise ConversionError("empty tool result call ID")
-                if part.call_id not in calls:
-                    raise ConversionError(f"tool result has no matching call: {part.call_id}")
-                if part.call_id in results:
-                    raise ConversionError("duplicate tool result for call ID")
-                results.add(part.call_id)
+                seen_tool_call = True
+            elif part.kind == "text" and seen_tool_call:
+                raise ConversionError("text after a tool call cannot be preserved in this target protocol")
+
+
+def _check_call_ids(turn: Turn, calls: set[str], results: set[str]) -> None:
+    """Pair tool results with earlier calls; both sets cover the turns so far."""
+    for part in turn.parts:
+        if part.kind == "tool_call":
+            if not part.call_id:
+                raise ConversionError("empty tool call ID")
+            if part.call_id in calls:
+                raise ConversionError("duplicate tool call ID")
+            calls.add(part.call_id)
+        elif part.kind == "tool_result":
+            if not part.call_id:
+                raise ConversionError("empty tool result call ID")
+            if part.call_id not in calls:
+                raise ConversionError(f"tool result has no matching call: {part.call_id}")
+            if part.call_id in results:
+                raise ConversionError("duplicate tool result for call ID")
+            results.add(part.call_id)
 
 
 def _join_user_turns(turns: list[Turn]) -> list[Turn]:
@@ -1665,7 +1684,7 @@ def _encode_messages_result(result: Result, content: _ResultContent) -> dict[str
             blocks.append({"type": "text", "text": p.text})
         elif p.kind == "tool_call":
             blocks.append({"type": "tool_use", "id": p.call_id, "name": p.name, "input": json.loads(p.arguments)})
-    out = {
+    return {
         "id": "msg_" + secrets.token_hex(12),
         "type": "message",
         "role": "assistant",
@@ -1675,7 +1694,6 @@ def _encode_messages_result(result: Result, content: _ResultContent) -> dict[str
         "stop_sequence": None,
         "usage": _encode_usage(result, Protocol.MESSAGES),
     }
-    return out
 
 
 def _encode_responses_result(result: Result, content: _ResultContent) -> dict[str, Any]:

@@ -19,7 +19,7 @@ from test_request_isolation import (
 )
 
 from protoverta.admission import AdmissionDenied
-from protoverta.capabilities import _prefix
+from protoverta.capabilities import provider_prefix
 from protoverta.context import TokenCount
 from protoverta.core import Protocol
 from protoverta.server import GatewayConfig, gateway_session
@@ -62,7 +62,7 @@ def test_cancel_retains_unknown_token_charge_releases_only_its_concurrency_and_k
             clients[0][1].close()
             clients[0][0].close()
             assert cancelled.wait(1)
-            quota = SharedTokenQuota(database, _prefix(base) + "\0synthetic", "a", limit=100)
+            quota = SharedTokenQuota(database, provider_prefix(base) + "\0synthetic", "a", limit=100)
             deadline = time.monotonic() + 2
             while True:
                 with sqlite3.connect(database) as db:

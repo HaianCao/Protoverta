@@ -30,7 +30,7 @@ from .admission import (
     AdmissionStorageError,
     SharedAdmission,
 )
-from .capabilities import CapabilityRegistry, _prefix, request_features, route_policies
+from .capabilities import CapabilityRegistry, provider_prefix, request_features, route_policies
 from .cli_requests import clean_codex_request, conversation_call_ids, prepare_claude_request, scrub_unicode
 from .context import TokenCount, assess_context
 from .core import (
@@ -505,7 +505,7 @@ def make_handler(
     shared_admission = (
         SharedAdmission(
             config.shared_admission_db,
-            _prefix(config.upstream_base_url) + "\0" + config.upstream_api_key,
+            provider_prefix(config.upstream_base_url) + "\0" + config.upstream_api_key,
             requests=config.shared_requests,
             window=config.shared_window,
             concurrency=config.shared_concurrency,
@@ -1416,7 +1416,7 @@ def make_handler(
                         raise ConversionError("token quota requires a shared admission database")
                     token_quota = SharedTokenQuota(
                         token_db,
-                        _prefix(config.upstream_base_url) + "\0" + config.upstream_api_key,
+                        provider_prefix(config.upstream_base_url) + "\0" + config.upstream_api_key,
                         outbound["model"],
                         limit=config.shared_token_limit,
                         window=config.shared_window,

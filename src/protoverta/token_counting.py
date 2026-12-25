@@ -18,7 +18,7 @@ from .resources import RequestBudget, attach_budget
 from .transport import DeadlineHTTPHandler, DeadlineHTTPSHandler
 
 if TYPE_CHECKING:
-    from .server import GatewayConfig
+    from .gateway_config import GatewayConfig
 
 
 class NativeCountError(ConversionError):

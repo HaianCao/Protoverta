@@ -8,7 +8,7 @@ from datetime import UTC
 from typing import Any
 from urllib.parse import parse_qsl
 
-from .capabilities import _prefix
+from .capabilities import provider_prefix
 from .core import Protocol
 from .json_wire import encode_json
 
@@ -95,7 +95,7 @@ class ModelSnapshot:
     models: tuple[SnapshotModel, ...] = field(repr=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "upstream_base_url", _prefix(self.upstream_base_url))
+        object.__setattr__(self, "upstream_base_url", provider_prefix(self.upstream_base_url))
         object.__setattr__(self, "upstream_protocol", Protocol(self.upstream_protocol))
         if (
             not isinstance(self.models, tuple)
@@ -109,7 +109,7 @@ class ModelSnapshot:
             raise ValueError("snapshot exceeds 2 MiB")
 
     def matches(self, base_url: str, protocol: Protocol | str) -> bool:
-        return self.upstream_base_url == _prefix(base_url) and self.upstream_protocol == Protocol(protocol)
+        return self.upstream_base_url == provider_prefix(base_url) and self.upstream_protocol == Protocol(protocol)
 
     @classmethod
     def from_ids(cls, base_url: str, protocol: Protocol | str, identifiers: tuple[str, ...]) -> ModelSnapshot:

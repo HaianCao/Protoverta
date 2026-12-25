@@ -29,9 +29,10 @@ from collections.abc import Callable
 from typing import Any
 from urllib.request import Request
 
-from .cli_requests import _as_json, _claude_blocks, _dicts, _note, _text
+from .cli_requests import claude_blocks, note_block
 from .core import Protocol
 from .error_classes import classify, error_detail
+from .json_shapes import as_json, dicts, text_or_empty
 from .tool_order import order_tool_results
 
 Body = dict[str, Any]
@@ -54,18 +55,18 @@ def _keep(body: Body, names: frozenset[str]) -> None:
 
 
 def _messages(body: Body) -> list[Body]:
-    return _dicts(body.get("messages"))
+    return dicts(body.get("messages"))
 
 
 def _tools(body: Body) -> list[Body]:
-    return _dicts(body.get("tools"))
+    return dicts(body.get("tools"))
 
 
 def _blocks(message: Body) -> list[Body]:
     """Content blocks of a message, with those inside its tool results."""
     found = []
-    for block in _dicts(message.get("content")):
-        found += [block, *_dicts(block.get("content"))]
+    for block in dicts(message.get("content")):
+        found += [block, *dicts(block.get("content"))]
     return found
 
 
@@ -90,7 +91,7 @@ def _simple_schema(schema: Any) -> Body:
         result["items"] = _simple_schema(schema["items"])
     choices = next((schema[key] for key in ("anyOf", "oneOf") if isinstance(schema.get(key), list)), None)
     if choices is not None and "type" not in result:
-        options = [_simple_schema(choice) for choice in _dicts(choices) if choice.get("type") != "null"]
+        options = [_simple_schema(choice) for choice in dicts(choices) if choice.get("type") != "null"]
         if len(options) == 1:
             result = {**options[0], **result}
         elif options:
@@ -100,7 +101,7 @@ def _simple_schema(schema: Any) -> Body:
 
 def _simple_tool_schemas(body: Body) -> None:
     for tool in _tools(body):
-        for holder in (tool, tool.get("function"), *_dicts(tool.get("tools"))):
+        for holder in (tool, tool.get("function"), *dicts(tool.get("tools"))):
             for key in ("parameters", "input_schema"):
                 if isinstance(holder, dict) and isinstance(holder.get(key), dict):
                     holder[key] = {"type": "object", "properties": {}, **_simple_schema(holder[key])}
@@ -114,7 +115,7 @@ def _tool_options(body: Body) -> None:
     elif isinstance(choice, dict):
         _drop(choice, "disable_parallel_tool_use")
     for tool in _tools(body):
-        for holder in (tool, tool.get("function"), *_dicts(tool.get("tools"))):
+        for holder in (tool, tool.get("function"), *dicts(tool.get("tools"))):
             if isinstance(holder, dict):
                 _drop(holder, "strict")
 
@@ -158,7 +159,7 @@ def _chat_format(body: Body) -> None:
     wanted = body.pop("response_format", None)
     schema = wanted.get("json_schema") if isinstance(wanted, dict) else None
     if isinstance(schema, dict) and isinstance(body.get("messages"), list):
-        body["messages"].insert(0, {"role": "system", "content": _JSON_ONLY + _as_json(schema.get("schema"))})
+        body["messages"].insert(0, {"role": "system", "content": _JSON_ONLY + as_json(schema.get("schema"))})
 
 
 def _chat_token_limit(body: Body) -> None:
@@ -174,16 +175,16 @@ def _chat_plain_messages(body: Body) -> None:
             message["role"] = "system"
         if content is None:
             message["content"] = ""
-        elif isinstance(content, list) and all(block.get("type") == "text" for block in _dicts(content)):
-            message["content"] = "\n".join(_text(block.get("text")) for block in _dicts(content))
+        elif isinstance(content, list) and all(block.get("type") == "text" for block in dicts(content)):
+            message["content"] = "\n".join(text_or_empty(block.get("text")) for block in dicts(content))
 
 
 def _chat_files(body: Body) -> None:
     for message in _messages(body):
-        for block in _dicts(message.get("content")):
+        for block in dicts(message.get("content")):
             if block.get("type") != "text":
                 block.clear()
-                block.update(_note(_NO_PICTURE))
+                block.update(note_block(_NO_PICTURE))
 
 
 # -- Anthropic Messages ------------------------------------------------------
@@ -220,7 +221,7 @@ def _messages_beta(body: Body) -> None:
 
 def _messages_cache(body: Body) -> None:
     _drop(body, "cache_control")
-    for part in [*_tools(body), *_dicts(body.get("system"))]:
+    for part in [*_tools(body), *dicts(body.get("system"))]:
         _drop(part, "cache_control")
     for message in _messages(body):
         for block in _blocks(message):
@@ -231,7 +232,7 @@ def _known_blocks(blocks: list[Any]) -> list[Any]:
     result: list[Any] = []
     for block in blocks:
         if isinstance(block, dict) and block.get("type") not in _KNOWN_BLOCKS:
-            result += _claude_blocks([block])
+            result += claude_blocks([block])
             continue
         if isinstance(block, dict):
             _drop(block, "citations", "caller")
@@ -244,7 +245,7 @@ def _known_blocks(blocks: list[Any]) -> list[Any]:
 def _messages_unusual_content(body: Body) -> None:
     for message in _messages(body):
         if isinstance(message.get("content"), list) and message["content"]:
-            message["content"] = _known_blocks(message["content"]) or [_note("[Content not available here]")]
+            message["content"] = _known_blocks(message["content"]) or [note_block("[Content not available here]")]
 
 
 def _messages_format(body: Body) -> None:
@@ -254,9 +255,9 @@ def _messages_format(body: Body) -> None:
         return
     if not config:
         _drop(body, "output_config")
-    rule = _note(_JSON_ONLY + _as_json(wanted.get("schema")))
+    rule = note_block(_JSON_ONLY + as_json(wanted.get("schema")))
     system = body.get("system")
-    body["system"] = [*(system if isinstance(system, list) else [_note(system)] if system else []), rule]
+    body["system"] = [*(system if isinstance(system, list) else [note_block(system)] if system else []), rule]
 
 
 def _messages_reasoning(body: Body) -> None:
@@ -268,7 +269,7 @@ def _messages_reasoning(body: Body) -> None:
     for message in _messages(body):
         if isinstance(message.get("content"), list):
             kept = [b for b in message["content"] if not (isinstance(b, dict) and "thinking" in str(b.get("type")))]
-            message["content"] = kept or [_note("[Reasoning only]")]
+            message["content"] = kept or [note_block("[Reasoning only]")]
 
 
 def _messages_hosted_tools(body: Body) -> None:
@@ -283,7 +284,7 @@ def _messages_files(body: Body) -> None:
         for block in _blocks(message):
             if block.get("type") in ("image", "document"):
                 block.clear()
-                block.update(_note(_NO_PICTURE))
+                block.update(note_block(_NO_PICTURE))
 
 
 # -- OpenAI Responses --------------------------------------------------------
@@ -334,11 +335,11 @@ def _responses_items(body: Body) -> None:
     if not isinstance(body.get("input"), list):
         return
     body["input"] = [i for i in body["input"] if not (isinstance(i, dict) and i.get("type") in _PROVIDER_ITEMS)]
-    for item in _dicts(body["input"]):
+    for item in dicts(body["input"]):
         fields = _ITEM_FIELDS.get(item.get("type", "message"))
         if fields is not None:
             _keep(item, fields)
-        for block in _dicts(item.get("content")):
+        for block in dicts(item.get("content")):
             _drop(block, "annotations", "logprobs")
 
 
@@ -354,8 +355,8 @@ def _responses_format(body: Body) -> None:
     if not text:
         _drop(body, "text")
     if isinstance(wanted, dict) and "schema" in wanted:
-        rule = _JSON_ONLY + _as_json(wanted["schema"])
-        body["instructions"] = "\n\n".join(part for part in (_text(body.get("instructions")), rule) if part)
+        rule = _JSON_ONLY + as_json(wanted["schema"])
+        body["instructions"] = "\n\n".join(part for part in (text_or_empty(body.get("instructions")), rule) if part)
 
 
 def _responses_hosted_tools(body: Body) -> None:
@@ -368,8 +369,8 @@ def _responses_hosted_tools(body: Body) -> None:
 
 
 def _responses_files(body: Body) -> None:
-    for item in _dicts(body.get("input")):
-        for block in [*_dicts(item.get("content")), *_dicts(item.get("output"))]:
+    for item in dicts(body.get("input")):
+        for block in [*dicts(item.get("content")), *dicts(item.get("output"))]:
             if block.get("type") in ("input_image", "input_file"):
                 block.clear()
                 block.update({"type": "input_text", "text": _NO_PICTURE})
@@ -438,9 +439,9 @@ def _reduce(body: Body, steps: tuple[Step, ...], chosen: set[str]) -> tuple[Body
     changed = set()
     for name, step in steps:
         if name in chosen:
-            before = _as_json(result)
+            before = as_json(result)
             step(result)
-            if _as_json(result) != before:
+            if as_json(result) != before:
                 changed.add(name)
     return result, changed
 

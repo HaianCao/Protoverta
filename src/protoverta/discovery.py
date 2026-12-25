@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from . import __version__
-from .capabilities import _prefix
+from .capabilities import provider_prefix
 from .resources import RequestBudget, attach_budget, positive_number
 from .transport import DeadlineHTTPHandler, DeadlineHTTPSHandler
 
@@ -128,7 +128,7 @@ class CatalogPolicy:
             or set(body) != required
             or type(body["schema_version"]) is not int
             or body["schema_version"] != 1
-            or _prefix(body["base_url"]) != _prefix(base_url)
+            or provider_prefix(body["base_url"]) != provider_prefix(base_url)
         ):
             raise CatalogError("catalog policy must match the exact API prefix")
         from datetime import date
@@ -319,7 +319,7 @@ def fetch_catalog(
     policy = policy or CatalogPolicy()
     if not isinstance(policy, CatalogPolicy):
         raise TypeError("expected CatalogPolicy")
-    base = _prefix(base_url)
+    base = provider_prefix(base_url)
     budget = RequestBudget(min(10.0, policy.timeout), policy.timeout, policy.timeout)
     opener = upstream_open or build_opener(_NoRedirect(), DeadlineHTTPHandler(), DeadlineHTTPSHandler()).open
     models: dict[str, ModelInfo] = {}

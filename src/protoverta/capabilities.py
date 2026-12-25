@@ -115,7 +115,7 @@ def _policy_key(policies: object) -> _PolicyKey:
     return tuple((key, policies[key]) for key in sorted(POLICY_VALUES))
 
 
-def _prefix(value: str) -> str:
+def provider_prefix(value: str) -> str:
     if not isinstance(value, str) or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value):
         raise ValueError("capability base_url must be an API prefix")
     parsed = urlsplit(value)
@@ -153,7 +153,7 @@ class CapabilityRecord:
     reasoning_efforts: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "base_url", _prefix(self.base_url))
+        object.__setattr__(self, "base_url", provider_prefix(self.base_url))
         object.__setattr__(self, "protocol", Protocol(self.protocol))
         if not isinstance(self.model, str) or not self.model or any(char.isspace() for char in self.model):
             raise ValueError("capability model must be an exact nonempty model ID")
@@ -481,7 +481,7 @@ class CapabilityRegistry:
         if requested - FEATURES:
             raise ValueError("unknown requested route capability")
         key = (
-            _prefix(base_url),
+            provider_prefix(base_url),
             Protocol(protocol),
             model,
             Protocol(source_protocol),
@@ -522,7 +522,7 @@ class CapabilityRegistry:
         requested = frozenset(features)
         if requested - FEATURES:
             raise ValueError("unknown requested capability")
-        record = self._records.get((_prefix(base_url), Protocol(protocol), model))
+        record = self._records.get((provider_prefix(base_url), Protocol(protocol), model))
         values: Mapping[str, bool] = record.features if record else {}
         return CapabilityReport(
             tuple(sorted(name for name in requested if values.get(name) is True)),
@@ -534,7 +534,7 @@ class CapabilityRegistry:
         """Return an immutable exact-match record, never an inferred catalog claim."""
         if not isinstance(model, str) or not model:
             raise ValueError("capability lookup requires an exact model ID")
-        return self._records.get((_prefix(base_url), Protocol(protocol), model))
+        return self._records.get((provider_prefix(base_url), Protocol(protocol), model))
 
     def preflight(
         self, base_url: str, protocol: Protocol | str, body: dict[str, Any], *, require_verified: bool = False
@@ -544,7 +544,7 @@ class CapabilityRegistry:
         report = self.assess(base_url, protocol, model, features)
         report.require(verified=require_verified)
         protocol = Protocol(protocol)
-        record = self._records.get((_prefix(base_url), protocol, model)) if isinstance(model, str) else None
+        record = self._records.get((provider_prefix(base_url), protocol, model)) if isinstance(model, str) else None
         if record is not None:
             budget = (
                 body.get("max_completion_tokens", body.get("max_tokens"))

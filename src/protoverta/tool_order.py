@@ -12,15 +12,12 @@ from collections.abc import Iterator
 from typing import Any
 
 from .core import Protocol
+from .json_shapes import dicts
 
 _OUTPUTS = frozenset({"function_call_output", "custom_tool_call_output", "local_shell_call_output"})
 
 #: One result: the list that holds it, its place there, and the call it answers.
 _Place = tuple[list[Any], int, Any]
-
-
-def _dicts(value: Any) -> list[dict[str, Any]]:
-    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
 
 
 def _results(items: list[Any], index: int, protocol: Protocol) -> list[_Place]:
@@ -46,10 +43,10 @@ def _calls(item: Any, protocol: Protocol) -> list[Any]:
     if not isinstance(item, dict):
         return []
     if protocol == Protocol.CHAT:
-        return [call.get("id") for call in _dicts(item.get("tool_calls"))]
+        return [call.get("id") for call in dicts(item.get("tool_calls"))]
     if protocol == Protocol.RESPONSES:
         return [item.get("call_id")] if str(item.get("type")).endswith("_call") else []
-    return [block.get("id") for block in _dicts(item.get("content")) if block.get("type") == "tool_use"]
+    return [block.get("id") for block in dicts(item.get("content")) if block.get("type") == "tool_use"]
 
 
 def _runs(items: list[Any], protocol: Protocol) -> Iterator[tuple[list[_Place], dict[Any, int]]]:
