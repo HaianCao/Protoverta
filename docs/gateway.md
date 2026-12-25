@@ -11,7 +11,7 @@ protoverta --upstream-protocol {chat,messages,responses} --upstream-base-url URL
 - **Local clients** send `Authorization: Bearer <inbound token>` to the endpoint of their own protocol. The gateway binds to `127.0.0.1` only. See [HTTP API](http-api.md).
 - **Profiles:** `--client-profile codex` and `--client-profile claude` apply the documented compatibility policies of Codex CLI and Claude Code: [hints and history items](compatibility/client-profiles.md) the provider cannot read are left out or become text, and [harmless provider deviations](compatibility/errors.md#with-a-client-profile) do not end the answer. The default `strict` profile changes nothing.
 - **Reasoning:** `--upstream-reasoning` (`provider_default`, `disabled`, `openrouter_disabled`), `--reasoning-output omit` and `--public-reasoning` control reasoning explicitly. See [reasoning](compatibility/reasoning.md).
-- **Limits:** `--max-concurrent-requests` (16), `--timeout` (300 s socket I/O), `--progress-timeout` (300 s without progress), `--total-timeout` (3600 s per request), and stream size limits. See [errors and resource limits](compatibility/errors.md).
+- **Limits:** `--max-concurrent-requests` (16), `--timeout` (300 s socket I/O), `--progress-timeout` (300 s without progress), `--total-timeout` (3600 s per request), and stream size limits. See [errors and limits](compatibility/errors.md).
 - **Retries:** `--retry-policy` resends requests that failed with transient errors. See [Retries](retries.md).
 - **Diagnostics:** `--diagnostics` writes one payload-free JSON line per request to stderr. See [observability](compatibility/observability.md).
 

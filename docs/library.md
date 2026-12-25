@@ -38,7 +38,7 @@ The lower-level {class}`~protoverta.StreamDecoder` turns events into portable {c
 ## Capabilities, catalogs and token counts
 
 - {class}`~protoverta.CapabilityRegistry` records which features an exact provider model supports and blocks unsupported requests before they are sent. See [capabilities](compatibility/capabilities.md).
-- {func}`~protoverta.fetch_catalog` reads a provider's model list with bounded paging, sizes and redirects refused. See [catalogs](compatibility/catalogs.md).
-- {func}`~protoverta.count_input` and {func}`~protoverta.assess_context` count input tokens (natively or as a labelled estimate) and check them against a context window. See [context preflight](compatibility/context-preflight.md).
+- {func}`~protoverta.fetch_catalog` reads a provider's model list with bounded paging, sizes and redirects refused. See [model lists](compatibility/catalogs.md).
+- {func}`~protoverta.count_input` and {func}`~protoverta.assess_context` count input tokens (natively or as a labelled estimate) and check them against a context window. See [counting tokens](compatibility/token-counting.md).
 
 The complete reference is in [Python API](api/index.md).

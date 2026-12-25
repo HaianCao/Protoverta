@@ -27,8 +27,7 @@ therefore prevents an exact incremental mapping, but not a useful opt-in bridge.
   thinking and unsupported experimental capabilities for translated sessions.
   Thinking blocks in replayed history are left out; hosted-tool and opaque
   compaction payloads remain errors. Images and inline PDF inputs have explicit supported subsets;
-  see [images](../compatibility/images.md) and
-  [counting, caching and media](../compatibility/counting-caching-media.md).
+  see [images, documents and other media](../compatibility/images.md).
   Unsupported media still fails explicitly. Native Messages keeps its original payloads.
 
 ## Consequences

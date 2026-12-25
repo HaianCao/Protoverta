@@ -27,13 +27,12 @@ response-metadata
 
 ```{toctree}
 :maxdepth: 1
-:caption: Requests, errors and limits
+:caption: Errors and limits
 
 errors
 request-boundaries
 runtime
-context-preflight
-routing-and-token-quotas
+token-counting
 observability
 ```
 
