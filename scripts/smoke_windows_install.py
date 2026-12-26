@@ -35,7 +35,7 @@ def run(script: Path, options: list[str], env: dict[str, str]) -> None:
 
 
 def run_remote(repo: str, name: str, options: list[str], env: dict[str, str]) -> None:
-    url = f"https://raw.githubusercontent.com/HaianCao/{repo}/integration/protoverta/scripts/{name}.ps1"
+    url = f"https://raw.githubusercontent.com/HaianCao/{repo}/main/scripts/{name}.ps1"
     command = f'& ([scriptblock]::Create((irm "{url}"))) ' + " ".join(options)
     result = subprocess.run(
         ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
@@ -84,7 +84,7 @@ def exercise(
     requirements = metadata.get("dependencies", []) + metadata.get("optional-dependencies", {}).get("gateway", [])
     expected_version = next(item.split("==", 1)[1] for item in requirements if item.startswith("protoverta=="))
     options = (
-        [skip, "-NonInteractive", "-NoPathChanges", "-WithGateway", "-SourceBranch", "integration/protoverta"]
+        [skip, "-NonInteractive", "-NoPathChanges", "-WithGateway"]
         if remote_repo
         else [skip, "-NonInteractive", "-NoPathChanges", "-ProtovertaWheel", str(wheel)]
     )
@@ -93,9 +93,7 @@ def exercise(
             run_remote(
                 remote_repo,
                 "install",
-                options
-                if index == 0
-                else [skip, "-NonInteractive", "-NoPathChanges", "-SourceBranch", "integration/protoverta"],
+                options if index == 0 else [skip, "-NonInteractive", "-NoPathChanges"],
                 env,
             )
         else:
@@ -214,9 +212,7 @@ def check_shells(executable: Path, env: dict[str, str], cwd: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", type=Path, required=True)
-    parser.add_argument(
-        "--remote", action="store_true", help="Use the published one-line preview installer and release wheel"
-    )
+    parser.add_argument("--remote", action="store_true", help="Use the published one-line installer and release wheel")
     args = parser.parse_args()
     wheel = args.wheel.resolve(strict=True)
     root = Path(__file__).resolve().parents[2]
