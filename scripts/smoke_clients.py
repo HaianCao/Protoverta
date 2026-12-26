@@ -267,6 +267,7 @@ def run_smoke(
                 "fake-upstream-key",
                 "smoke-local-token",
                 client_profile="codex" if client == "codex" else "claude",
+                namespace_tools="flatten" if client == "codex" and upstream != Protocol.RESPONSES else "reject",
                 default_max_output_tokens=4096,
                 upstream_reasoning=reasoning_policy,
                 public_reasoning=public_reasoning,
