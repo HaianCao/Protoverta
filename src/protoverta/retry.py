@@ -247,6 +247,18 @@ def _stream_verdict(protocol: str, event: Any) -> str:
     return "pending" if kind in _PENDING_EVENTS.get(protocol, frozenset()) else "ok"
 
 
+def _plain_verdict(raw: bytes) -> tuple[str, str | None]:
+    """The verdict for a body without events, from a server that ignored ``stream: true``."""
+    try:
+        payload = json.loads(raw)
+    except (ValueError, RecursionError):
+        return "ended", None
+    if not isinstance(payload, dict):
+        return "ended", None
+    failed = payload.get("error") or payload.get("type") == "error"
+    return ("failed", raw.decode("utf-8", "replace")) if failed else ("ok", None)
+
+
 def read_until_output(read: Callable[[], bytes], protocol: str, limit: int) -> tuple[bytes, str, str | None]:
     """Read a stream until it produces output, fails or ends.
 
@@ -255,15 +267,17 @@ def read_until_output(read: Callable[[], bytes], protocol: str, limit: int) -> t
     """
     parser = SSEParser(errors="replace")
     prefix = bytearray()
+    events_seen = False
     while len(prefix) <= limit:
         chunk = read()
         if not chunk:
-            return bytes(prefix), "ended", None
+            return bytes(prefix), *(("ended", None) if events_seen else _plain_verdict(bytes(prefix)))
         prefix += chunk
         try:
             events = parser.feed(chunk)
         except ValueError:
             break  # Not ours to judge; the stream validator reports it.
+        events_seen = events_seen or bool(events)
         for event in events:
             verdict = _stream_verdict(protocol, event)
             if verdict == "failed":

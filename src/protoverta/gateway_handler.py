@@ -361,6 +361,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
         )
         self._trace.phase = phase
         self._trace.feature = feature
+        if self._response_started:
+            # The client stopped reading its answer; a second one would only corrupt the connection.
+            self.close_connection = True
+            self._trace.outcome = "client_disconnected"
+            return
         failure = gateway_failure(
             status,
             message,
@@ -886,6 +891,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return StreamValidator(
                 self._protocol,
                 event_guard=_guard_resume_event if guarded else None,
+                whole_answers=config.adapt_requests or config.client_profile != "strict",
                 max_stream_bytes=config.max_stream_bytes,
                 max_stream_items=config.max_stream_items,
                 max_tool_argument_bytes=config.max_tool_argument_bytes,

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from .core import ConversionError, Protocol, _check_function_names
 from .json_wire import decode_json
-from .lenient_stream import LenientDecoder, answer_events, json_answer
+from .lenient_stream import LenientDecoder, answer_events, json_answer, native_events
 from .resources import StreamLimits
 from .sse import SSEEvent, SSEParser, encode_sse
 from .stream_encoder import StreamEncoder
@@ -132,6 +132,8 @@ class StreamTranscoder:
         self.parser = SSEParser(errors="strict" if decoder is None else "replace")
         #: The start of a body that is not a stream; None once events were seen.
         self.plain: bytearray | None = None if decoder is None else bytearray()
+        #: Whether the server ignored ``stream: true``; None until the first visible byte.
+        self.reads_whole: bool | None = None
         limit = max_top_logprobs if max_top_logprobs is not None else (request_context or {}).get("top_logprobs")
         self.decoder: StreamDecoder = decoder or StreamDecoder(
             self.source,
@@ -164,8 +166,10 @@ class StreamTranscoder:
         self.limits.consume(chunk)
         if self.plain is not None:
             self.plain += chunk
-            if bytes(self.plain.lstrip()[:1]) in (b"", b"{", b"<"):
-                return b""  # A server that ignored stream=true; read it whole.
+            if self.reads_whole is None and (start := bytes(self.plain).lstrip()):
+                self.reads_whole = start[:1] in (b"{", b"<")
+            if self.reads_whole is not False:
+                return b""
             chunk, self.plain = bytes(self.plain), None
         return self._translate(self._parse(chunk))
 
@@ -451,8 +455,12 @@ class StreamValidator:
         max_stream_items: int = 1024,
         max_tool_argument_bytes: int = 8 * 1024 * 1024,
         event_guard: Callable[[SSEEvent], object] | None = None,
+        whole_answers: bool = False,
     ) -> None:
         self.parser = SSEParser()
+        #: The body of a server that ignored ``stream: true``; None once events were seen.
+        self.plain: bytearray | None = bytearray() if whole_answers else None
+        self.reads_whole = False
         self.decoder = _LifecycleValidator(protocol)
         self.limits = StreamLimits(max_stream_bytes, max_stream_items, max_tool_argument_bytes)
         self._terminal = b""
@@ -463,10 +471,21 @@ class StreamValidator:
         if self._closed:
             raise StreamError("stream already finished")
         self.limits.consume(chunk)
+        if self.plain is not None:
+            self.plain += chunk
+            if not self.reads_whole:
+                start = bytes(self.plain).lstrip()
+                self.reads_whole = start.startswith(b"{")
+            if self.reads_whole or not start:
+                return b""
+            chunk, self.plain = bytes(self.plain), None
         try:
             events = self.parser.feed(chunk)
         except (UnicodeError, ValueError) as exc:
             raise StreamError(str(exc)) from exc
+        return self._forward(events)
+
+    def _forward(self, events: Iterable[SSEEvent]) -> bytes:
         output = bytearray()
         for event in events:
             self.limits.observe(event)
@@ -489,10 +508,13 @@ class StreamValidator:
     def finish(self) -> bytes:
         if self._closed:
             raise StreamError("stream already finished")
+        tail = b""
+        if self.plain is not None and self.plain.strip():
+            tail = self._forward(native_events(json_answer(bytes(self.plain)), self.decoder.protocol))
         try:
             self.parser.finish(strict=True)
         except (UnicodeError, ValueError) as exc:
             raise StreamError(str(exc)) from exc
         self.decoder.finish()
         self._closed = True
-        return self._terminal
+        return tail + self._terminal

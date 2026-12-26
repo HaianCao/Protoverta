@@ -12,7 +12,7 @@ import pytest
 
 from protoverta.core import Protocol
 from protoverta.error_classes import DEFAULT_RETRY_CLASSES, RetryPolicy, classify, describe, named_wait
-from protoverta.retry import RetryRun, RetryState, _stream_verdict
+from protoverta.retry import RetryRun, RetryState, _stream_verdict, read_until_output
 from protoverta.server import GatewayConfig, GatewayHTTPServer, make_handler
 from protoverta.sse import SSEEvent
 
@@ -407,3 +407,35 @@ class _PassThrough:
 
     def finish(self):
         return b""
+
+
+def test_a_server_that_ignores_streaming_is_read_at_the_first_attempt():
+    error = json.dumps({"error": {"message": "model is overloaded"}}).encode()
+    upstream = Upstream(error, CHAT_OK)
+    config = GatewayConfig(
+        Protocol.CHAT,
+        "https://example.invalid/v1",
+        "upstream-key",
+        "local",
+        retry_policy=RetryPolicy(delay_seconds=0, jitter=0),
+        client_profile="codex",
+        messages_usage_policy="deferred",
+    )
+    server = GatewayHTTPServer(("127.0.0.1", 0), make_handler(config, upstream_open=upstream))
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    try:
+        status, _, payload = call(server.server_address, "/v1/responses", {"model": "m", "input": "hi", "stream": True})
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert status == 200 and b"response.completed" in payload
+    assert upstream.calls == 2  # The error is retried, the answer is not.
+
+
+@pytest.mark.parametrize(
+    ("body", "verdict"),
+    [(b"", "ended"), (b"<html>", "ended"), (b"[]", "ended"), (b'{"id": 1}', "ok"), (b'{"error": "busy"}', "failed")],
+)
+def test_the_verdict_on_a_body_without_events(body, verdict):
+    chunks = iter([body, b""])
+    assert read_until_output(lambda: next(chunks), "chat", 1000)[1] == verdict

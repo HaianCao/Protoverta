@@ -318,7 +318,7 @@ class LenientDecoder(StreamDecoder):
         tool = self.tools[index]
         if not text or tool.closed:
             return []
-        if index in self.quoted or not tool.arguments.strip() and text.lstrip().startswith('"'):
+        if index in self.quoted or text.lstrip().startswith('"') and not tool.arguments.strip():
             self.quoted[index] = self.quoted.get(index, "") + text
             return []
         tool.arguments += text
@@ -587,6 +587,71 @@ def answer_events(body: dict[str, Any], protocol: Protocol | str) -> list[SSEEve
         events.append({"type": "message_stop"})
     result = [SSEEvent("message", json.dumps(event)) for event in events]
     return [*result, SSEEvent("message", "[DONE]")] if protocol == Protocol.CHAT else result
+
+
+def _message_events(body: dict[str, Any]) -> list[dict[str, Any]]:
+    content = body.get("content")
+    empty: dict[str, Any] = {"content": [], "stop_reason": None, "stop_sequence": None}
+    events: list[dict[str, Any]] = [{"type": "message_start", "message": {**body, **empty}}]
+    for index, block in enumerate(content if isinstance(content, list) else []):
+        kind = block.get("type") if isinstance(block, dict) else None
+        deltas: list[dict[str, Any]] = []
+        if kind == "text":
+            deltas = [{"type": "text_delta", "text": block.get("text") or ""}]
+            block = {**block, "text": ""}
+        elif kind == "thinking":
+            deltas = [{"type": "thinking_delta", "thinking": block.get("thinking") or ""}]
+            if block.get("signature"):
+                deltas.append({"type": "signature_delta", "signature": block["signature"]})
+            block = {**block, "thinking": "", "signature": ""}
+        elif kind == "tool_use":
+            deltas = [{"type": "input_json_delta", "partial_json": json.dumps(block.get("input") or {})}]
+            block = {**block, "input": {}}
+        events.append({"type": "content_block_start", "index": index, "content_block": block})
+        events += [{"type": "content_block_delta", "index": index, "delta": delta} for delta in deltas]
+        events.append({"type": "content_block_stop", "index": index})
+    end = {"stop_reason": body.get("stop_reason") or "end_turn", "stop_sequence": body.get("stop_sequence")}
+    usage = body.get("usage") if isinstance(body.get("usage"), dict) else {"output_tokens": 0}
+    return [*events, {"type": "message_delta", "delta": end, "usage": usage}, {"type": "message_stop"}]
+
+
+def _response_events(body: dict[str, Any]) -> list[dict[str, Any]]:
+    output = body.get("output")
+    status = body.get("status") if body.get("status") in ("incomplete", "failed") else "completed"
+    events: list[dict[str, Any]] = [
+        {"type": "response.created", "response": {**body, "status": "in_progress", "output": []}},
+        *(
+            {"type": "response.output_item.done", "output_index": index, "item": item}
+            for index, item in enumerate(output if isinstance(output, list) else [])
+        ),
+        {"type": f"response.{status}", "response": {**body, "status": status}},
+    ]
+    return [{**event, "sequence_number": number} for number, event in enumerate(events)]
+
+
+def _chat_events(body: dict[str, Any]) -> list[dict[str, Any]]:
+    choices = []
+    for choice in body.get("choices") or []:
+        message = choice.get("message") if isinstance(choice, dict) else None
+        if not isinstance(message, dict):
+            raise StreamError("the provider sent an answer without a message")
+        delta = dict(message)
+        if isinstance(delta.get("tool_calls"), list):
+            delta["tool_calls"] = [{"index": index, **call} for index, call in enumerate(delta["tool_calls"])]
+        choices.append({**choice, "delta": delta, "finish_reason": choice.get("finish_reason") or "stop"})
+        del choices[-1]["message"]
+    return [{**body, "object": "chat.completion.chunk", "choices": choices}]
+
+
+def native_events(body: dict[str, Any], protocol: Protocol) -> list[SSEEvent]:
+    """A complete JSON answer as the stream its own protocol would send."""
+    if body.get("error"):
+        return [SSEEvent("error", json.dumps({"type": "error", **body}))]
+    if protocol == Protocol.CHAT:
+        events = _chat_events(body)
+        return [*(SSEEvent("message", json.dumps(event)) for event in events), SSEEvent("message", "[DONE]")]
+    events = _message_events(body) if protocol == Protocol.MESSAGES else _response_events(body)
+    return [SSEEvent(event["type"], json.dumps(event)) for event in events]
 
 
 def portable_answer(body: dict[str, Any], decoder: LenientDecoder) -> dict[str, Any]:
