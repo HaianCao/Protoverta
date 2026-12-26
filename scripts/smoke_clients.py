@@ -254,12 +254,12 @@ def run_smoke(
                 side_effect=inspect_conversion,
             ),
         ):
-            reasoning_policy, public_reasoning = upstream_reasoning, False
+            reasoning_policy, public_reasoning, reasoning_output = upstream_reasoning, False, "reject"
             if reasoning_policy == "auto":
-                from protoverta.automatic_reasoning import automatic_reasoning
+                from protoverta.automatic_reasoning import automatic_route_reasoning
 
-                reasoning_policy, public_reasoning = automatic_reasoning(
-                    "responses" if client == "codex" else "messages", upstream, upstream_origin + "/v1"
+                reasoning_policy, public_reasoning, reasoning_output = automatic_route_reasoning(
+                    "responses" if client == "codex" else "messages", upstream.value
                 )
             config = GatewayConfig(
                 upstream,
@@ -270,6 +270,7 @@ def run_smoke(
                 default_max_output_tokens=4096,
                 upstream_reasoning=reasoning_policy,
                 public_reasoning=public_reasoning,
+                reasoning_output=reasoning_output,
                 messages_usage_policy="deferred" if client == "claude" and upstream != Protocol.MESSAGES else "strict",
             )
             with gateway_session(config) as origin:
