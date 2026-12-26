@@ -5,7 +5,10 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 0.3.0 were previews (`0.3.0aN`). The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-26
+
+Long conversations keep working on providers that support only part of an API, and the
+user sees why a request waits or fails.
 
 ### Added
 - `GatewayConfig.cli_notices` (off by default): Claude Code and Codex show each wait
@@ -212,6 +215,7 @@ fixed in 0.3.0a10); the tag was removed.
 Earlier previews (0.3.0a5 and 0.3.0a6) are described in their
 [GitHub releases](https://github.com/HaianCao/Protoverta/releases).
 
+[0.5.0]: https://github.com/HaianCao/Protoverta/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/HaianCao/Protoverta/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/HaianCao/Protoverta/compare/v0.3.0a11...v0.3.0
 [0.3.0a11]: https://github.com/HaianCao/Protoverta/releases/tag/v0.3.0a11
