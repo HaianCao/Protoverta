@@ -144,7 +144,6 @@ def run(
                     assert page.locator("#displayName").input_value() == "Example"
                     page.locator("#displayName").fill("Fixture <b>Provider</b>")
                     page.locator("#protocol").select_option("chat")
-                    expect(page.locator("#subagentModel")).to_be_visible(visible=not codex)
                     page.locator("#apiKey").fill("synthetic-browser-key")
                     with page.expect_response(
                         lambda response: "/api/provider" in response.url and response.request.method == "POST"
@@ -197,9 +196,6 @@ def run(
                     assert page.locator("#baseUrl").input_value() == "https://example.invalid/v1"
                     page.locator("#moreSettings summary").click()
                     page.locator("#protocol").select_option(native)
-                    expect(page.locator("#subagentModel")).to_be_visible()
-                    page.locator("#subagentModel").fill("fixture-worker")
-                    page.locator("#contextWindow").fill("64000")
                     if screenshots:
                         screenshots.mkdir(parents=True, exist_ok=True)
                         page.screenshot(path=str(screenshots / (package + "-more-settings.png")), full_page=True)
@@ -217,11 +213,12 @@ def run(
                         )
                     assert saved.value.ok
                     expect(page.locator(model)).to_be_enabled()
-                    page.locator(model).fill("manual-model")
+                    # Without a model list, a typed model still runs.
                     page.route("**/api/models**", lambda route: route.abort())
-                    page.locator("#refreshBtn").click()
-                    expect(page.locator("#refreshBtn")).to_be_enabled()
-                    assert page.locator(model).is_enabled()
+                    page.goto(url)
+                    expect(page.locator(model)).to_be_enabled()
+                    page.locator(model).fill("manual-model")
+                    expect(page.locator("#runBtn")).to_be_enabled()
                     assert page.locator(model).input_value() == "manual-model"
                     page.unroute("**/api/models**")
                     page.keyboard.press("Tab")
@@ -260,12 +257,8 @@ def run(
                         "Run must remember the chosen model"
                     )
                     assert restored.protocol == native
-                    assert restored.model_limits == {"context_window": 64000}
-                    assert restored.agent_models == {
-                        "policy": "custom",
-                        "default": "fixture-worker",
-                        **({"effort": "medium"} if codex else {}),
-                    }
+                    assert restored.model_limits == {}, "The page must not set options it does not show"
+                    assert restored.agent_models == {"policy": "selected"}
                     assert not errors, errors
                     return {
                         "package": package,
