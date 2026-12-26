@@ -19,12 +19,12 @@ None of these scripts are part of the installed package. Most run offline agains
 
 ## Local smoke tests with the real CLIs (no keys)
 
-`smoke_clients.py`, `smoke_heartbeat.py`, `smoke_resume.py`, `smoke_compaction_resume.py`, `smoke_subagents.py`, `smoke_parallel_agents.py`, `smoke_nested_agents.py`, `smoke_three_streams.py`, `smoke_agent_cancel.py`, `smoke_agent_faults.py`, `smoke_agent_worktree.py`, `smoke_aux_models.py`, `smoke_parent_exit.py`, `smoke_model_picker.py`, `smoke_two_launchers.py`, `smoke_windows_install.py`, `soak_local.py`, `browser_setup_smoke.py`, `smoke_tool_search.py`.
+`smoke_clients.py`, `smoke_heartbeat.py`, `smoke_resume.py`, `smoke_compaction_resume.py`, `smoke_subagents.py`, `smoke_parallel_agents.py`, `smoke_nested_agents.py`, `smoke_three_streams.py`, `smoke_agent_cancel.py`, `smoke_agent_faults.py`, `smoke_agent_worktree.py`, `smoke_aux_models.py`, `smoke_parent_exit.py`, `smoke_two_launchers.py`, `smoke_windows_install.py`, `soak_local.py`, `browser_setup_smoke.py`, `smoke_tool_search.py`.
 
-They drive the installed Codex CLI or Claude Code against scripted loopback upstreams with isolated homes and clean up the processes they start. Helpers: `harness_policy.py`, `stream_diagnostics.py`, `inspect_model_contracts.py`, `probe_console.py`, `probe_process.py`, `probe_gateway_context.py`, `setup_launch_fixture.py`, `test_environment.py`, `trace_adapter.py`, `resource_monitor.py`, `windows_probe_job.py`.
+They drive the installed Codex CLI or Claude Code against scripted loopback upstreams with isolated homes and clean up the processes they start. Helpers: `harness_policy.py`, `stream_diagnostics.py`, `probe_console.py`, `probe_process.py`, `probe_gateway_context.py`, `setup_launch_fixture.py`, `test_environment.py`, `trace_adapter.py`, `resource_monitor.py`, `windows_probe_job.py`.
 
 ## Live provider probes (opt-in, may cost money)
 
-`probe_clients.py`, `probe_models.py`, `probe_formats.py`, `probe_images.py`, `probe_logprobs.py`, `probe_namespace.py`.
+`probe_clients.py`, `probe_formats.py`, `probe_images.py`, `probe_logprobs.py`.
 
-Each needs an explicit `--allow-live` (or equivalent) flag and reads keys from the environment; results report shapes and counts, never response content or keys. Results are recorded in [`docs/development/provider-checks.md`](../docs/development/provider-checks.md).
+Each needs an explicit `--allow-live` (or equivalent) flag and reads keys from the environment; results report shapes and counts, never response content or keys.
