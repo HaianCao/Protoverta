@@ -65,6 +65,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 - A conversation that is too long is reported in the form each client acts on, so
   Claude Code and Codex compact it. If only the output limit is too high, it is
   lowered.
+- A provider that fails on every request with a picture no longer blocks the rest of
+  the conversation: the pictures are left out for ten minutes.
 - Used-up allowances, removed models and content screening are reported at once.
   An unknown error that repeats word for word is retried twice instead of ten times.
 - Retries follow the waiting time a provider names, and a very long one is no longer

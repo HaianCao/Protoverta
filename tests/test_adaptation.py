@@ -474,3 +474,52 @@ def test_store_is_left_out_only_when_the_provider_names_it():
     assert json.loads(request.data) == expected
     request.accepted()
     assert "store" not in json.loads(adapter.start(raw).data)
+
+
+NO_SCREENING = {"error": {"message": "content safety screening is temporarily unavailable"}}
+
+
+def serve(adapter, body, provider):
+    """The statuses a request met, and what was accepted; a failure is waited out and sent again."""
+    attempt, met = adapter.start(json.dumps(body).encode()), []
+    while len(met) < 8:
+        failure = provider(attempt.data.decode())
+        if failure is None:
+            attempt.accepted()
+            return met, json.loads(attempt.data)
+        met.append((failure[0], attempt.refused(*failure)))
+    return met, None
+
+
+def test_pictures_the_provider_fails_on_do_not_block_the_conversation(monkeypatch):
+    clock, log = [1000.0], []
+    monkeypatch.setattr("protoverta.adaptation.time.monotonic", lambda: clock[0])
+    adapter = RequestAdapter("chat", log.append)
+    down = [True]
+
+    def provider(data):
+        return (503, NO_SCREENING) if down[0] and "data:image" in data else None
+
+    met, accepted = serve(adapter, pictures("ONE"), provider)
+    assert met == [(503, False), (503, True)]  # Waits once, then leaves the picture out at once.
+    assert "left out" in json.dumps(accepted) and "fails on pictures" in log[0]
+    # The picture stays in the history, so later questions start without it.
+    assert serve(adapter, pictures("ONE"), provider)[0] == []
+    # Another picture is tried, and the first one again after ten minutes.
+    assert len(serve(adapter, pictures("ONE", "TWO"), provider)[0]) == 2
+    down[0] = False
+    clock[0] += 601
+    met, accepted = serve(adapter, pictures("ONE", "TWO"), provider)
+    assert met == [] and json.dumps(accepted).count("data:image") == 2
+
+
+def test_a_provider_that_is_down_or_busy_keeps_the_pictures():
+    adapter = RequestAdapter("chat")
+    failures = [(500, {"error": {"message": "Internal error"}})] * 4
+    met, accepted = serve(adapter, pictures("ONE"), lambda data: failures.pop() if failures else None)
+    assert met == [(500, False), (500, True), (500, False), (500, False)]
+    assert accepted == pictures("ONE")  # Without pictures it failed too, so they were not the cause.
+    busy = [(529, {"error": {"message": "Overloaded"}})] * 4
+    met, accepted = serve(adapter, pictures("ONE"), lambda data: busy.pop() if busy else None)
+    assert met == [(529, False)] * 4 and accepted == pictures("ONE")
+    assert not any(adapter.models.values())

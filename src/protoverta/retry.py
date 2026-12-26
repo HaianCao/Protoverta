@@ -459,10 +459,11 @@ def open_with_policy(
         return False
 
     def adapt(status: int | None, body: object) -> bool:
-        if adapted is None or not adapted.refused(status, body):
+        if adapted is None:
             return False
-        adapted.apply_to(request)
-        return True
+        again = adapted.refused(status, body)
+        adapted.apply_to(request)  # Also when it only waits: pictures left out on trial may be back.
+        return again
 
     def accept() -> None:
         if adapted is not None:

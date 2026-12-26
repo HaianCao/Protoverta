@@ -27,6 +27,8 @@ Providers support different parts of the API they copy. With `adapt_requests=Tru
 
 Pictures and grouped tools are left out only as a last resort, and new pictures are tried again, because one picture may be damaged or too large. `store: false` asks the provider to keep nothing, so it is left out only when the provider names `store` as unsupported.
 
+A provider may also answer every request that has a picture with a server error, because its picture service is down. After two such failures the request is sent without pictures. If that works, they are left out for ten minutes and then tried again. A provider that says it is busy keeps getting them.
+
 An output limit that is too high is lowered instead: from then on when the provider names its maximum, and for one request when prompt and output together exceed the context window. When less than 2,048 tokens would be left for the answer, the client is told that the conversation is too long, so that it compacts.
 
 Refused keys, used-up allowances, unknown models and conversations that are too long are never handled this way. The option is off by default because it changes requests; the launchers turn it on.

@@ -14,6 +14,11 @@ and models would always be behind. This module needs none:
    model; the others are used normally. New pictures are always tried once,
    because a single picture may be too large or damaged.
 
+A provider may also fail, instead of refusing, on every request with a picture:
+the part that reads pictures is down while the rest works. After two such
+failures the request is sent without its pictures. If that works, they are left
+out for ten minutes and then tried again.
+
 An output limit the provider finds too high is lowered: for good when it names
 its maximum, for one request when only the conversation leaves less room.
 
@@ -31,6 +36,7 @@ import hashlib
 import json
 import re
 import threading
+import time
 from collections.abc import Callable, Iterator
 from typing import Any
 from urllib.request import Request
@@ -47,6 +53,11 @@ _NOT_ABOUT_THE_REQUEST = frozenset({"auth", "billing", "content_policy", "backen
 _NOT_SUPPORTED = re.compile(r"support|not allowed|not permitted|unknown|unrecogni[sz]ed|invalid")
 _REFUSES = r"unsupported|unknown|unrecogni[sz]ed|unexpected|not (?:supported|allowed|permitted)"
 _REFUSES_STORE = re.compile(rf"(?:{_REFUSES})[^.]{{0,40}}\bstore\b|\bstore\b[^.]{{0,40}}(?:{_REFUSES})")
+#: A provider that is short of capacity says so; its failures have nothing to do with pictures.
+_BUSY = re.compile(r"overload|capacity|busy|too many|rate.?limit|high (?:demand|load|traffic)|slots|queue")
+_FAILURES = frozenset({"server", "overloaded", "unknown"})
+_FAILURES_WITH_FILES = 2
+_FILES_REST_SECONDS = 600.0
 _RESULT_FIELD = {Protocol.CHAT: b'"tool_call_id"', Protocol.MESSAGES: b'"tool_use_id"', Protocol.RESPONSES: b'_output"'}
 _JSON_ONLY = "Answer with JSON only, following this JSON schema:\n"
 _NO_PICTURE = "[A picture or file was left out: this model or provider does not accept it]"
@@ -529,9 +540,11 @@ class _Learned:
         #: Digests of pictures and files that worked, and of those that did not.
         self.good_files: set[str] = set()
         self.bad_files: set[str] = set()
+        #: Digests of those the provider failed on, and when to try them again.
+        self.resting_files: dict[str, float] = {}
 
     def __bool__(self) -> bool:
-        return bool(self.refused or self.unsure or self.token_limit is not None or self.no_store)
+        return bool(self.refused or self.unsure or self.token_limit is not None or self.no_store or self.resting_files)
 
 
 class RequestAdapter:
@@ -569,6 +582,11 @@ class AdaptedRequest:
         #: The output limit that fits beside this conversation.
         self._room: int | None = None
         self._reason = ""
+        #: Failures while the request had pictures, and the pictures now left out to see if they are why.
+        self._failures = 0
+        self._resting: set[str] = set()
+        self._kept_before: frozenset[str] = frozenset()
+        self._left_out_before: set[str] = set()
         if raw.count(_RESULT_FIELD[adapter.protocol]) > 1:
             body = self._decode()
             if body is not None and order_tool_results(body, adapter.protocol):
@@ -613,12 +631,19 @@ class AdaptedRequest:
             left_out = learned.refused | learned.unsure
             unsure = learned.unsure - {_FILES}
             good, bad = frozenset(learned.good_files), frozenset(learned.bad_files)
+            now = time.monotonic()
+            resting = {digest for digest, until in learned.resting_files.items() if until > now}
+            learned.resting_files = {digest: learned.resting_files[digest] for digest in resting}
         if _FILES in left_out:
             self._kept_files = good
             new = self._file_digests() - good - bad
             if new:
                 self._trial = _FILES
                 self._kept_files = good | new
+        if resting:
+            kept = self._kept_files if _FILES in left_out else frozenset(self._file_digests())
+            self._kept_files = kept - resting
+            left_out.add(_FILES)
         if self._trial is None:
             for name, _ in self.adapter.steps:
                 if name in unsure and _reduce(body, self.adapter.steps, {name})[1]:
@@ -682,6 +707,9 @@ class AdaptedRequest:
         """
         kind, detail = error_detail(error)
         message = f"{kind} {detail}".lower()
+        failed = (status is None or status >= 500) and classify(status, error) in _FAILURES
+        if failed and self._fails_on_files(message):
+            return True
         if status in (400, 422):
             pass
         elif status == 404:
@@ -703,6 +731,26 @@ class AdaptedRequest:
             return self._build(self._left_out)
         self._reason = self._reason or " ".join(detail.split())[:160]
         return self._without_the_trial() or self._without_more()
+
+    def _fails_on_files(self, message: str) -> bool:
+        """Whether to send again without the pictures the provider may be failing on."""
+        if self._resting:  # It fails without them too, so they go back in.
+            self._resting = set()
+            self._kept_files = self._kept_before
+            self._build(self._left_out_before)
+            return False
+        if self._failures >= _FAILURES_WITH_FILES or _BUSY.search(message) or self._decode() is None:
+            return False
+        sent = {digest for digest, _ in _files(self._sent or self._body or {}, self.adapter.protocol)}
+        if not sent:
+            return False
+        self._failures += 1
+        if self._failures < _FAILURES_WITH_FILES:
+            return False
+        self._kept_before, self._left_out_before = self._kept_files, set(self._left_out)
+        self._kept_files = frozenset()
+        self._resting = sent
+        return self._build(self._left_out | {_FILES})
 
     def _refuses_store(self, message: str) -> bool:
         """Whether the provider does not know the ``store`` setting this attempt carried."""
@@ -741,6 +789,11 @@ class AdaptedRequest:
     def accepted(self) -> None:
         """The provider answered this attempt."""
         new: set[str] = set()
+        if self._resting:
+            until = time.monotonic() + _FILES_REST_SECONDS
+            with self.adapter.lock:
+                self._learned().resting_files.update(dict.fromkeys(self._resting, until))
+            self.adapter.log("adapted: the provider fails on pictures and files at the moment; left out for 10 minutes")
         with self.adapter.lock:
             if self._suspect is not None:
                 learned = self._learned()
