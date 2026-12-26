@@ -8,6 +8,7 @@ import io
 import json
 import math
 import re
+import threading
 import time
 from collections.abc import Callable
 from email.message import Message
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING, Any, Protocol, Self, TypeVar
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
+from .cli_notices import MOST_NOTICES, SHORTEST_NOTICE, ClientWait, wait_message
 from .error_classes import ErrorClass, RetryPolicy, classify, describe, named_wait
 from .resources import ClientDisconnected, DeadlineExceeded, NoAnswer
 from .sse import SSEParser
@@ -64,6 +66,11 @@ _MOST_SAME_UNKNOWN = 2
 _VARYING = re.compile(r"\b[\w-]*\d[\w-]*\b")
 #: Seconds a CLI may wait silently before it asks again.
 _LONGEST_CLIENT_WAIT = 60.0
+_MOST_HANDED_BACK = 32
+#: A client that comes back later than this after the wait asks something new.
+_FORGET_SECONDS = 120.0
+#: What is left of a wait when Claude Code comes back is shown again from this length on.
+_WORTH_REPEATING = 15.0
 
 
 def retry_after(headers: RetryHeaders | None, *, now: float | None = None) -> float | None:
@@ -165,6 +172,22 @@ class RetryState:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self.clock = clock
         self.gave_up_at: float | None = None
+        #: Requests handed back to the client for the time of a wait, oldest first.
+        self._handed_back: dict[str, RetryRun] = {}
+        self._lock = threading.Lock()
+
+    def hand_back(self, key: str, run: RetryRun) -> None:
+        with self._lock:
+            self._handed_back.pop(key, None)
+            while len(self._handed_back) >= _MOST_HANDED_BACK:
+                del self._handed_back[next(iter(self._handed_back))]
+            self._handed_back[key] = run
+
+    def come_back(self, key: Callable[[], str]) -> RetryRun | None:
+        """The attempts so far, when the client sends a request again that was handed back."""
+        with self._lock:
+            run = self._handed_back.pop(key(), None) if self._handed_back else None
+        return run if run is not None and self.clock() - run.due < _FORGET_SECONDS else None
 
     def may_retry(self, window: float) -> bool:
         gave_up = self.gave_up_at
@@ -292,6 +315,10 @@ class RetryRun:
 
     ``wait`` sleeps until the next attempt and may raise when the client is gone.
     ``time_left`` is the time the whole request still has.
+
+    With ``client`` (``messages`` or ``responses``) and ``key``, a wait raises
+    :class:`~protoverta.cli_notices.ClientWait` instead: the client shows the wait
+    and sends the request again, which then goes on from ``RetryState.come_back``.
     """
 
     def __init__(
@@ -302,16 +329,26 @@ class RetryRun:
         wait: Callable[[float], None],
         *,
         time_left: Callable[[], float] = lambda: math.inf,
+        client: str | None = None,
+        key: Callable[[], str] | None = None,
+        earlier: RetryRun | None = None,
     ) -> None:
         self.policy = policy
         self.state = state
         self.log = log
         self.wait = wait
         self.time_left = time_left
-        self.retries = 0
-        self.waited = 0.0
-        self._last_unknown: str | None = None
-        self._same_unknown = 0
+        self.client = client
+        self.key = key
+        self.retries: int = earlier.retries if earlier else 0
+        self.waited: float = earlier.waited if earlier else 0.0
+        self.notices: int = earlier.notices if earlier else 0
+        self.due: float = earlier.due if earlier else 0.0
+        #: The request as adapted so far; the caller sets and reads it.
+        self.adapted: AdaptedRequest | None = earlier.adapted if earlier else None
+        self._notice: tuple[ErrorClass, int | None, str] | None = earlier._notice if earlier else None
+        self._last_unknown: str | None = earlier._last_unknown if earlier else None
+        self._same_unknown: int = earlier._same_unknown if earlier else 0
 
     def _repeats_itself(self, error_class: ErrorClass, reason: str) -> bool:
         """Whether an error of unknown cause keeps coming back in the same words."""
@@ -355,9 +392,34 @@ class RetryRun:
             return False
         self.retries += 1
         self.note(f"{reason}; retry {self.retries}/{policy.max_retries} in {delay:.0f}s")
-        self.wait(delay)
         self.waited += delay
+        message = reason.partition("): ")[2]
+        self._notice = (error_class, status, message)
+        self.due = self.state.clock() + delay
+        if delay >= SHORTEST_NOTICE:
+            self._tell(delay)
+        self.wait(delay)
         return True
+
+    def _tell(self, seconds: float) -> None:
+        """Hand the request back to a client that shows the wait."""
+        if self.client is None or self.key is None or self._notice is None:
+            return
+        if self.notices >= MOST_NOTICES[self.client]:
+            return
+        self.notices += 1
+        self.state.hand_back(self.key(), self)
+        turn = f"{self.retries} of {self.policy.max_retries}"
+        raise ClientWait(wait_message(*self._notice, seconds, turn), seconds)
+
+    def finish_wait(self) -> None:
+        """Wait for what is left when the client is back before the time."""
+        left = self.due - self.state.clock()
+        if left <= 0:
+            return
+        if self.client == "messages" and left >= _WORTH_REPEATING:
+            self._tell(left)
+        self.wait(left)
 
     def give_up(self, reason: str) -> None:
         if not self.state.may_retry(self.policy.give_up_window_seconds):
@@ -403,6 +465,8 @@ def open_with_policy(
     log: Callable[[str], None] | None = None,
     max_prefetch_bytes: int = 8 * 1024 * 1024,
     adapted: AdaptedRequest | None = None,
+    client: str | None = None,
+    key: Callable[[], str] | None = None,
 ) -> tuple[Any, str | None]:
     """Send ``request``, waiting and resending while the failure class is retryable.
 
@@ -413,6 +477,7 @@ def open_with_policy(
     it sent nothing at all; a slow model gets the full time then. Other local
     deadlines and client disconnects are never retried. With ``adapted``,
     a request the provider refuses as invalid is resent without its optional parts.
+    ``client`` and ``key`` let the client show the waits, see :class:`RetryRun`.
     """
     asked_again = False
     response: Any = None
@@ -435,13 +500,21 @@ def open_with_policy(
         budget.wait(seconds)
         budget.progress()  # A deliberate wait is not a stalled provider.
 
+    earlier = state.come_back(key) if key is not None else None
     run = RetryRun(
         policy,
         state,
         log,
         wait,
         time_left=lambda: budget.total_timeout - (budget.clock() - budget.started),
+        client=client,
+        key=key,
+        earlier=earlier,
     )
+    if earlier is not None and earlier.adapted is not None:
+        adapted = earlier.adapted
+        adapted.apply_to(request)
+    run.adapted = adapted
 
     def ask_again(exc: BaseException) -> bool:
         """Whether to resend after the provider went silent."""
@@ -537,6 +610,8 @@ def open_with_policy(
         return True
 
     try:
+        if earlier is not None:
+            run.finish_wait()
         while not attempt():
             pass
     except BaseException:

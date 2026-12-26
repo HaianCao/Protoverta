@@ -21,6 +21,17 @@ config = GatewayConfig(..., retry_policy=RetryPolicy(max_retries=10, delay_secon
 
 The launchers read the same settings from the `[retry]` table of their configuration file.
 
+## Waits and failures the user can see
+
+Claude Code and Codex say nothing while a request is open, so a wait inside the gateway looks like a model that thinks for minutes. With `cli_notices=True`, the gateway answers with a failure the client shows as a retry, and waits for what is left when the same request comes back:
+
+- Claude Code gets HTTP 503 with `Retry-After` (60 seconds at most) and counts down. Codex gets a `response.failed` event and shows its message with "Reconnecting…".
+- The gateway still decides when and how often the provider is asked. The attempts of a request are kept in memory while the client waits.
+- Only streaming requests with tools are announced, because the clients give up side requests sooner. After eight notices to Claude Code or six to Codex, further waits are silent.
+- A final failure says what happened and what to do. Codex receives it as `invalid_prompt`, the one code after which it does not reconnect. Claude Code receives HTTP 422, except for 400, 404 and 413, which it handles itself. An overflowing context window is reported as before, so that the client compacts.
+
+The option is off by default because it changes statuses; the launchers turn it on. Codex needs `stream_max_retries` of at least `protoverta.cli_notices.CODEX_STREAM_RETRIES`.
+
 ## Requests a provider refuses
 
 Providers support different parts of the API they copy. With `adapt_requests=True`, a request refused as invalid (HTTP 400 or 422, or an error before any output) is sent again at once without its optional parts. If that works, later requests put the parts back one at a time, so only what this model refuses stays out. The gateway keeps this in memory, per model, until it stops, and writes each step to `retry_log`.

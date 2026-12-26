@@ -8,6 +8,9 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 ## [Unreleased]
 
 ### Added
+- `GatewayConfig.cli_notices` (off by default): Claude Code and Codex show each wait
+  before a retry with its reason and length, and final failures say in plain words
+  what happened and what to do.
 - `GatewayConfig.adapt_requests` (off by default): a request the provider refuses
   as invalid is sent again without its optional parts, and the gateway learns per
   model which of them to leave out. `protoverta.adaptation.RequestAdapter` offers

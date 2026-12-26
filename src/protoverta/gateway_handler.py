@@ -27,6 +27,7 @@ from . import __version__
 from .adaptation import RequestAdapter
 from .admission import AdmissionDenied, AdmissionPolicyError, AdmissionStorageError, SharedAdmission
 from .capabilities import provider_prefix
+from .cli_notices import Answer, ClientWait, failure_answer, request_key, shows_waits, wait_answer
 from .cli_requests import scrub_unicode
 from .core import ConversionError, Protocol, _decode_usage, convert_response
 from .discovery import USER_AGENT
@@ -396,19 +397,33 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self._trace.outcome = "success"
         elif self._trace.outcome == "internal_error":
             self._trace.outcome = "upstream_http"
+        content_type = "application/json; charset=utf-8"
+        if status >= 400 and (answer := self._in_client_terms(status, raw, headers)) is not None:
+            status, content_type, raw, headers = answer
+        self._write_answer(status, content_type, raw, headers)
+
+    def _write_answer(self, status: int, content_type: str, raw: bytes, headers: Any) -> None:
         self.send_response(status)
         self.send_header("X-Protoverta-Request-ID", self._trace.request_id)
         if self._trace.outcome == "truncated_output":
             self.send_header("X-Protoverta-Finish-Category", "truncated_output")
         for name, value in getattr(self, "_context_headers", {}).items():
             self.send_header(name, value)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self._forward_headers(headers)
         self.end_headers()
         self.wfile.write(raw)
         self._trace.mark_first_payload()
+
+    def _in_client_terms(self, status: int, raw: bytes, headers: Any) -> Answer | None:
+        """A failure of a CLI's request that will not be repeated, as that CLI shows it best."""
+        if not self.session.config.cli_notices or not self._trace.streaming or self._protocol == Protocol.CHAT:
+            return None
+        if headers and str(headers.get("x-should-retry") or "").strip().lower() == "true":
+            return None
+        return failure_answer(self._protocol.value, status, raw)
 
     # -- Requests ------------------------------------------------------------
 
@@ -700,6 +715,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 max_wait=config.retry_max_wait,
                 admission=session.shared_admission,
             )
+        client = self._protocol.value
+        watched = config.cli_notices and self._protocol != Protocol.CHAT and shows_waits(prepared.client_request)
         return open_with_policy(
             leases.open,
             request,
@@ -712,6 +729,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             log=config.retry_log,
             max_prefetch_bytes=config.max_body_bytes,
             adapted=adapted,
+            client=client if watched else None,
+            key=(lambda: request_key(client, prepared.client_request)) if watched else None,
         )
 
     def _exchange(self, query: str, prepared: PreparedRequest, data: bytes) -> None:
@@ -737,6 +756,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     headers={"Retry-After": str(exc.retry_after)},
                     outcome="shared_admission",
                 )
+            except ClientWait as wait:
+                self._hand_back(wait)
             except ClientDisconnected:
                 self._trace.outcome = "client_disconnected"
             except (AdmissionStorageError, AdmissionPolicyError):
@@ -775,6 +796,16 @@ class GatewayHandler(BaseHTTPRequestHandler):
             finally:
                 leases.settle(self._trace)
                 self.session.release_admission(lease)
+
+    def _hand_back(self, wait: ClientWait) -> None:
+        """Let the client show the wait; it sends the request again."""
+        for secret in (self.session.config.upstream_api_key, self.session.config.inbound_token):
+            wait.message = wait.message.replace(secret, "[redacted]")
+        self._trace.outcome, self._trace.phase = "upstream_http", "upstream"
+        answer = wait_answer(self._protocol.value, wait)
+        self._trace.status = answer.status
+        self.connection.settimeout(min(self.session.config.timeout, 1))
+        self._write_answer(*answer)
 
     def _read_all(self, response: Any, too_large: str) -> bytes:
         limit = self.session.config.max_body_bytes

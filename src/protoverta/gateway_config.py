@@ -79,6 +79,8 @@ class GatewayConfig:
     retry_log: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
     # Resend a refused request without its optional parts (see ``adaptation``).
     adapt_requests: bool = False
+    # Let Claude Code and Codex show waits and final failures (see ``cli_notices``).
+    cli_notices: bool = False
 
     def __post_init__(self) -> None:
         # Each group validates one area; they run in this fixed order, so the
@@ -105,6 +107,8 @@ class GatewayConfig:
             raise ValueError("retry_log must be callable")
         if type(self.adapt_requests) is not bool:
             raise ValueError("adapt_requests must be a boolean")
+        if type(self.cli_notices) is not bool:
+            raise ValueError("cli_notices must be a boolean")
 
     def _check_model_snapshot(self) -> None:
         """The session model snapshot and Codex resume guard."""
