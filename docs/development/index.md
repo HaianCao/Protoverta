@@ -7,7 +7,6 @@ How Protoverta is tested and released.
 
 testing
 conformance
-provider-checks
 openresponses-audit
 ../releasing
 ../decisions/ADR-001-messages-streaming-rejection

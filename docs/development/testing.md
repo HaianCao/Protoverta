@@ -54,3 +54,13 @@ The first (extra `soak-test`) runs two gateways under load, including cancelled 
 ## Real providers
 
 Scripts named `probe_*` call a real provider. They need `--allow-live` and the name of an environment variable with a key, and may cost money. Use only made-up prompts.
+
+This runs Claude Code against a Chat Completions model, including a tool call:
+
+```bash
+python scripts/probe_clients.py --allow-live --tool-loop --source-reasoning auto \
+  --client claude --upstream chat --model MODEL_ID --key-env KEY_VARIABLE \
+  --base-url https://provider.example/v1 --adapter-source ../free-claude-cli
+```
+
+For Codex, use `--client codex --adapter-source ../free-codex-cli`.
