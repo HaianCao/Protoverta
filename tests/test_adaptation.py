@@ -523,3 +523,15 @@ def test_a_provider_that_is_down_or_busy_keeps_the_pictures():
     met, accepted = serve(adapter, pictures("ONE"), lambda data: busy.pop() if busy else None)
     assert met == [(529, False)] * 4 and accepted == pictures("ONE")
     assert not any(adapter.models.values())
+
+
+def test_the_name_of_a_messages_error_does_not_hide_a_picture_failure():
+    failure = {"type": "error", "error": {"type": "overloaded_error", **NO_SCREENING["error"]}}
+    result = {"type": "tool_result", "tool_use_id": "t1", "content": [IMAGE]}
+    body = {"model": "m", "max_tokens": 100, "messages": [{"role": "user", "content": [result]}]}
+
+    def provider(data):
+        return (503, failure) if '"image"' in data else None
+
+    met, accepted = serve(RequestAdapter("messages"), body, provider)
+    assert met == [(503, False), (503, True)] and accepted is not None

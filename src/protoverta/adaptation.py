@@ -708,7 +708,7 @@ class AdaptedRequest:
         kind, detail = error_detail(error)
         message = f"{kind} {detail}".lower()
         failed = (status is None or status >= 500) and classify(status, error) in _FAILURES
-        if failed and self._fails_on_files(message):
+        if failed and self._fails_on_files(detail.lower()):
             return True
         if status in (400, 422):
             pass
@@ -732,14 +732,17 @@ class AdaptedRequest:
         self._reason = self._reason or " ".join(detail.split())[:160]
         return self._without_the_trial() or self._without_more()
 
-    def _fails_on_files(self, message: str) -> bool:
-        """Whether to send again without the pictures the provider may be failing on."""
+    def _fails_on_files(self, detail: str) -> bool:
+        """Whether to send again without the pictures the provider may be failing on.
+
+        ``detail`` excludes the error's type: the Messages API calls every 503 ``overloaded_error``.
+        """
         if self._resting:  # It fails without them too, so they go back in.
             self._resting = set()
             self._kept_files = self._kept_before
             self._build(self._left_out_before)
             return False
-        if self._failures >= _FAILURES_WITH_FILES or _BUSY.search(message) or self._decode() is None:
+        if self._failures >= _FAILURES_WITH_FILES or _BUSY.search(detail) or self._decode() is None:
             return False
         sent = {digest for digest, _ in _files(self._sent or self._body or {}, self.adapter.protocol)}
         if not sent:
