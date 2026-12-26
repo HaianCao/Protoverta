@@ -139,7 +139,6 @@ _ALLOWANCE = r"(allowance|quota|free[- ](tier|usage|plan|credits?|limit)|trial)"
 _SPENT = r"(used|reached|exceeded|exhausted|ran out|depleted|no (more|remaining))"
 _USED_UP = re.compile(rf"\b{_SPENT}\b[^.]*\b{_ALLOWANCE}\b|\b{_ALLOWANCE}\b[^.]*\b{_SPENT}\b")
 _SHORT_LIMIT = re.compile(r"\b(per[- _]?(second|minute|hour)|[rt]p[sm]|concurren\w+)\b")
-_NAMED_WAIT = re.compile(r"(try again|retry) (in|after) ")
 
 
 def _allowance_used_up(kind: str, text: str) -> bool:

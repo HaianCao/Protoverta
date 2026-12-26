@@ -218,7 +218,6 @@ class GatewayConfig:
             or parsed.password is not None
             or parsed.query
             or parsed.fragment
-            or any(char.isspace() for char in self.upstream_base_url)
         ):
             raise ValueError(
                 "upstream_base_url must be HTTPS (HTTP is allowed only for loopback), without credentials, query or fragment"

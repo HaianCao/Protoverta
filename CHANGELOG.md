@@ -27,6 +27,11 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 - Requests to providers carry the name `Protoverta/<version>`. Firewalls of several
   providers block Python's default name, which looked like a rejected key.
 - The documentation is shorter and grouped by topic.
+- Large requests take less time and memory while the gateway adapts them.
+
+### Removed
+- `automatic_reasoning.automatic_reasoning`. Use `automatic_route_reasoning`, which
+  the launchers use.
 
 ### Fixed
 
@@ -43,7 +48,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   reaches the client, whose reply then names the available tools.
 - Grouped Codex tools have readable names such as `goals__get_goal`.
 - Unknown events and fields, missing or repeated call IDs, invalid tool input and a
-  JSON body instead of a stream no longer end an answer.
+  JSON body instead of a stream no longer end an answer. The JSON body is also read
+  when both sides use the same protocol, and the request is not sent again for it.
 
 **Provider deviations on all translated routes**
 
@@ -68,6 +74,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   form.
 - Changed shared limits apply once the old ones are unused, and a waiting retry no
   longer holds a slot.
+- A client that stops reading no longer gets a second HTTP response in the same
+  answer.
 - Requests refused before their body was read reach Windows clients as an error, not
   as a broken connection.
 - A tool call written as text with a missing closing tag could stall the gateway for

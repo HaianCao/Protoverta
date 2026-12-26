@@ -13,15 +13,16 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from os import PathLike
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, TextIO, get_args
 
-from .observability import RequestObservation
+from .observability import Outcome, RequestObservation
 
 _NAME = re.compile(r"session-[a-f0-9]{32}\.jsonl\Z")
 _FIELDS = set(RequestObservation.__dataclass_fields__)
 _OPTIONAL = {"first_payload_ms", "input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens"}
 _DIGESTS = {"requested_model_digest", "effective_model_digest", "agent_digest", "chain_digest"}
 _TRACE_META = {"phase", "feature"}
+_OUTCOMES = get_args(Outcome)
 _PHASES = {"request", "preflight", "admission", "upstream", "response", "stream"}
 _FEATURES = {
     "refusal",
@@ -187,11 +188,7 @@ def latest_diagnostics(directory: str | PathLike[str]) -> dict[str, Any]:
                         or not (_FIELDS - _OPTIONAL - _DIGESTS - _TRACE_META) <= set(value)
                     ):
                         continue
-                    for key in _OPTIONAL:
-                        value.setdefault(key, None)
-                    for key in _DIGESTS:
-                        value.setdefault(key, None)
-                    for key in _TRACE_META:
+                    for key in _OPTIONAL | _DIGESTS | _TRACE_META:
                         value.setdefault(key, None)
                     if any(
                         value[key] is not None
@@ -216,12 +213,8 @@ def latest_diagnostics(directory: str | PathLike[str]) -> dict[str, Any]:
                         "unknown",
                     ):
                         continue
-                    from typing import get_args
-
-                    from .observability import Outcome
-
                     if (
-                        value["outcome"] not in get_args(Outcome)
+                        value["outcome"] not in _OUTCOMES
                         or type(value["duration_ms"]) is not int
                         or not 0 <= value["duration_ms"] <= 86400000
                         or type(value["streaming"]) is not bool
