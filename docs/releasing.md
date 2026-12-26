@@ -14,6 +14,7 @@ It needs the `test` and `typing` extras, `build` and `twine`. It runs types, lin
 
 - **Core CI** runs tests, lint, types and SDK checks on Windows and Linux; a separate workflow builds this documentation with warnings as errors.
 - **Launcher CI** installs the published Protoverta wheel the launcher is pinned to, and fails if it does not exist.
+- **macOS** tests run only when the CI workflow of a repository is started by hand: `gh workflow run ci.yml`.
 - **Ecosystem integration** is started by hand with the launcher commits to test. It builds all three projects and runs the installed-package, browser, CLI and installer checks. It has no provider keys.
 
 ## Publication order

@@ -4,12 +4,14 @@ on:
   push:
   pull_request:
   workflow_call:
+  workflow_dispatch:  # Started by hand: runs the macOS tests only.
 
 permissions:
   contents: read
 
 jobs:
   workflow-lint:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -25,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
         python-version: ['3.11', '3.13', '3.14']
     runs-on: ${{ matrix.os }}
     steps:
@@ -52,6 +54,7 @@ jobs:
           path: source-tests.xml
 
   property-conformance:
+    if: github.event_name != 'workflow_dispatch'
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -71,6 +74,7 @@ jobs:
       - run: python scripts/check_fuzz.py --installed
 
   sdk-conformance:
+    if: github.event_name != 'workflow_dispatch'
     timeout-minutes: 20
     strategy:
       fail-fast: false
