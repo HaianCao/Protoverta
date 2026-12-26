@@ -25,7 +25,7 @@ The launchers read the same settings from the `[retry]` table of their configura
 
 Providers support different parts of the API they copy. With `adapt_requests=True`, a request refused as invalid (HTTP 400 or 422, or an error before any output) is sent again at once without its optional parts. If that works, later requests put the parts back one at a time, so only what this model refuses stays out. The gateway keeps this in memory, per model, until it stops, and writes each step to `retry_log`.
 
-Pictures and grouped tools are left out only as a last resort, and new pictures are tried again, because one picture may be damaged or too large.
+Pictures and grouped tools are left out only as a last resort, and new pictures are tried again, because one picture may be damaged or too large. `store: false` asks the provider to keep nothing, so it is left out only when the provider names `store` as unsupported.
 
 An output limit that is too high is lowered instead: from then on when the provider names its maximum, and for one request when prompt and output together exceed the context window. When less than 2,048 tokens would be left for the answer, the client is told that the conversation is too long, so that it compacts.
 

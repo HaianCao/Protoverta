@@ -435,3 +435,42 @@ def test_combined_and_recursive_schemas_stay_correct_when_simplified():
     assert sorted(simple["both"]["required"]) == ["x", "y"]
     assert simple["again"] == {"type": "object"}
     assert simple["listed"] == {"type": "string"}
+
+
+def test_a_model_without_refusals_is_sent_unchanged():
+    adapter = RequestAdapter("chat")
+    raw = json.dumps(BODIES["chat"], indent=1).encode()
+    first = adapter.start(raw)
+    first.refused(400, {"error": {"message": "max_tokens must be at most 8192 output tokens"}})
+    first.accepted()
+    adapter.models["m"].token_limit = None
+    assert adapter.start(raw).data is raw
+
+
+def test_the_current_output_limit_is_available_to_the_relay():
+    """The launchers read it to tell a too long conversation from a too large limit."""
+    sent = {"model": "m", "max_tokens": 900, "messages": [{"role": "user", "content": "q"}]}
+    adapter = RequestAdapter("chat")
+    request = adapter.start(json.dumps(sent).encode())
+    assert request.asked_output == 900
+    assert request.refused(400, "max_tokens: 900 > 512, which is the maximum allowed number of output tokens")
+    assert request.asked_output == json.loads(request.data)["max_tokens"] < 900
+    assert adapter.start(b"not json").asked_output is None
+
+
+def test_store_is_left_out_only_when_the_provider_names_it():
+    """``store: false`` is a privacy setting, so another refusal must not remove it."""
+    raw = json.dumps(BODIES["responses"]).encode()
+    adapter = RequestAdapter("responses")
+    request = adapter.start(raw)
+    assert request.refused(400, "something is wrong") and json.loads(request.data)["store"] is False
+    request = adapter.start(raw)
+    persisted = "Item 'rs_1' not found. Items are not persisted when `store` is set to false."
+    request.refused(400, persisted)
+    assert json.loads(request.data)["store"] is False
+    request = adapter.start(raw)
+    assert request.refused(400, "Unsupported parameter: 'store'")
+    expected = {key: value for key, value in BODIES["responses"].items() if key != "store"}
+    assert json.loads(request.data) == expected
+    request.accepted()
+    assert "store" not in json.loads(adapter.start(raw).data)

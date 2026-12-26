@@ -45,6 +45,8 @@ Body = dict[str, Any]
 
 _NOT_ABOUT_THE_REQUEST = frozenset({"auth", "billing", "content_policy", "backend_mismatch", "rate_limit"})
 _NOT_SUPPORTED = re.compile(r"support|not allowed|not permitted|unknown|unrecogni[sz]ed|invalid")
+_REFUSES = r"unsupported|unknown|unrecogni[sz]ed|unexpected|not (?:supported|allowed|permitted)"
+_REFUSES_STORE = re.compile(rf"(?:{_REFUSES})[^.]{{0,40}}\bstore\b|\bstore\b[^.]{{0,40}}(?:{_REFUSES})")
 _RESULT_FIELD = {Protocol.CHAT: b'"tool_call_id"', Protocol.MESSAGES: b'"tool_use_id"', Protocol.RESPONSES: b'_output"'}
 _JSON_ONLY = "Answer with JSON only, following this JSON schema:\n"
 _NO_PICTURE = "[A picture or file was left out: this model or provider does not accept it]"
@@ -495,14 +497,12 @@ def _reduce(body: Body, steps: tuple[Step, ...], chosen: set[str]) -> tuple[Body
     """The body without the chosen parts, and which of them it contained."""
     result = copy.deepcopy(body)
     changed = set()
-    before = as_json(result)
     for name, step in steps:
         if name in chosen:
+            before = copy.deepcopy(result)  # Texts and pictures are shared, not copied.
             step(result)
-            after = as_json(result)
-            if after != before:
+            if result != before:
                 changed.add(name)
-            before = after
     return result, changed
 
 
@@ -523,9 +523,15 @@ class _Learned:
         #: Left out with the others, and not yet tried again.
         self.unsure: set[str] = set()
         self.token_limit: int | None = None
+        #: ``store: false`` asks the provider to keep nothing, so it is left out only when the
+        #: provider names it: such a provider does not know the setting.
+        self.no_store = False
         #: Digests of pictures and files that worked, and of those that did not.
         self.good_files: set[str] = set()
         self.bad_files: set[str] = set()
+
+    def __bool__(self) -> bool:
+        return bool(self.refused or self.unsure or self.token_limit is not None or self.no_store)
 
 
 class RequestAdapter:
@@ -551,7 +557,9 @@ class AdaptedRequest:
         #: Whether the ``anthropic-beta`` header goes out with this attempt.
         self.beta = True
         self._raw = raw
+        #: The request as the client sent it, and as the current attempt has it.
         self._body: Body | None = None
+        self._sent: Body | None = None
         self._left_out: set[str] = set()
         #: The part this request puts back, and the one refused when put back.
         self._trial: str | None = None
@@ -565,7 +573,7 @@ class AdaptedRequest:
             body = self._decode()
             if body is not None and order_tool_results(body, adapter.protocol):
                 self.data = self._raw = json.dumps(body, ensure_ascii=False).encode("utf-8", "replace")
-        if adapter.models:
+        if any(adapter.models.values()):
             self._apply_what_is_known()
 
     def apply_to(self, request: Request) -> None:
@@ -576,9 +584,9 @@ class AdaptedRequest:
 
     @property
     def asked_output(self) -> int | None:
-        """The output limit of the current attempt."""
-        body = self._decode()
-        return None if body is None else asked_output(json.loads(self.data))
+        """The output limit of the current attempt; the launchers' relay reads it."""
+        body = self._sent or self._decode()
+        return None if body is None else asked_output(body)
 
     def _decode(self) -> Body | None:
         if self._body is None:
@@ -598,7 +606,7 @@ class AdaptedRequest:
 
     def _apply_what_is_known(self) -> None:
         body = self._decode()
-        if body is None or str(body.get("model")) not in self.adapter.models:
+        if body is None or not self.adapter.models.get(str(body.get("model"))):
             return
         with self.adapter.lock:
             learned = self._learned()
@@ -637,22 +645,21 @@ class AdaptedRequest:
         reduced, changed = _reduce(body, self._steps(), left_out)
         with self.adapter.lock:
             limits = [limit for limit in (self._learned().token_limit, self._room) if limit is not None]
+            if self._learned().no_store:
+                _drop(reduced, "store")
         for name in LIMIT_FIELDS:
             if limits and isinstance(reduced.get(name), int):
                 reduced[name] = min(reduced[name], *limits)
         beta = self.adapter.protocol != Protocol.MESSAGES or "beta features" not in left_out
-        data = json.dumps(reduced, ensure_ascii=False).encode("utf-8", "replace")
-        previous = (
-            json.dumps(body, ensure_ascii=False).encode("utf-8", "replace") if self.data is self._raw else self.data
-        )
-        if data == previous and beta == self.beta:
+        if reduced == (self._sent or body) and beta == self.beta:
             return False
-        self.data, self.beta, self._left_out = data, beta, changed
+        self.data = json.dumps(reduced, ensure_ascii=False).encode("utf-8", "replace")
+        self._sent, self.beta, self._left_out = reduced, beta, changed
         return True
 
     def _lower_output_limit(self, message: str) -> bool | None:
         """Whether to send again with a lower limit; None when the message is about something else."""
-        body = json.loads(self.data)
+        body = self._sent or self._body or {}
         room = output_room(message, asked_output(body))
         if room is not None:
             if room < SMALLEST_OUTPUT or self._room is not None:
@@ -692,8 +699,19 @@ class AdaptedRequest:
             return lowered
         if error_class == "context_length":
             return False
+        if self._refuses_store(message):
+            return self._build(self._left_out)
         self._reason = self._reason or " ".join(detail.split())[:160]
         return self._without_the_trial() or self._without_more()
+
+    def _refuses_store(self, message: str) -> bool:
+        """Whether the provider does not know the ``store`` setting this attempt carried."""
+        if "store" not in (self._sent or self._body or {}) or not _REFUSES_STORE.search(message):
+            return False
+        with self.adapter.lock:
+            self._learned().no_store = True
+        self.adapter.log("adapted: the provider does not accept the store setting; left out from now on")
+        return True
 
     def _without_the_trial(self) -> bool:
         """Leave out the part that was put back, if there was one."""
