@@ -58,7 +58,7 @@ class StreamHeartbeatWriter:
             self._send(raw, timeout)
 
     def start(self) -> None:
-        # Called by the handler only after headers AND real payload were sent.
+        # The handler calls this once the headers and the first content were sent.
         if self.keepalive is not None and self.thread is None and not self.stopped.is_set():
             self.thread = threading.Thread(target=self._run, daemon=True, name="protoverta-sse-heartbeat")
             self.thread.start()
@@ -68,7 +68,7 @@ class StreamHeartbeatWriter:
             min(threading.TIMEOUT_MAX, max(0, self.interval - (self.clock() - self.last_write)))
         ):
             if not self.lock.acquire(timeout=0.05):
-                # A slow consumer already has a bounded real write in flight.
+                # A write that is still running already keeps the connection busy.
                 if self.stopped.wait(0.05):
                     return
                 continue
@@ -80,8 +80,7 @@ class StreamHeartbeatWriter:
                 try:
                     timeout = min(1.0, self.budget.remaining())
                 except TimeoutError:
-                    # Let the handler classify its deadline, never replace it
-                    # with cancellation just because the monitor noticed first.
+                    # The handler reports its own deadline; cancelling here would hide it.
                     return
                 if self.keepalive is not None:
                     self._send(self.keepalive, timeout)

@@ -54,4 +54,4 @@ Errors use the envelope of the client's protocol. Messages clients receive `{"ty
 | `internal_error` | 500 | An unexpected gateway fault; nothing was retried |
 | `context_length_exceeded` | 400 | The provider reported a context overflow |
 
-Errors that will fail again if resent carry `x-should-retry: false`. Native routes return the provider's own error body unchanged. Errors inside an SSE stream after the first event are sent as the protocol's `error` event. See [errors and resource limits](compatibility/errors.md) for the full mapping.
+Errors that will fail again if resent carry `x-should-retry: false`. Native routes return the provider's own error body unchanged. Errors inside an SSE stream after the first event are sent as the protocol's `error` event. See [errors and limits](compatibility/errors.md) for the causes.

@@ -3,8 +3,8 @@ import copy
 import pytest
 
 from protoverta import ConversionError, Protocol, convert_request
+from protoverta.gateway_request import apply_upstream_reasoning
 from protoverta.profiles import prepare_codex_request
-from protoverta.server import apply_upstream_reasoning
 
 SCHEMA = {
     "type": "object",

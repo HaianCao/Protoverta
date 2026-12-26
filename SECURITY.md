@@ -1,19 +1,15 @@
 # Security policy
 
-Protoverta's gateway is local-only. Do not bind it to a public interface or place it behind a public reverse proxy. It accepts one fixed upstream base URL using HTTPS (or HTTP for loopback only), requires an inbound bearer token, blocks redirects, and does not log bodies or secrets by default.
+Protoverta's gateway is meant for programs on the same computer. It listens on `127.0.0.1` only. Do not make it reachable from other computers or put it behind a public proxy.
 
-The gateway does not store API keys or session content on disk.
-
-The strict cross-protocol converter rejects unsupported content and state. Native JSON routes forward protocol payloads without conversion; native SSE validates framing and lifecycle. An explicitly configured upstream reasoning policy can change either route. Optional Codex and Claude client profiles apply only the compatibility policies documented in the README; they do not provide equivalent hidden reasoning state across providers. Deferred Messages streaming uses provisional initial token counts and bounded pending-block buffering; do not use interim counts for accurate context or quota decisions. Upstream native API errors are returned to the authenticated local client, not logged; providers may include request details in their error messages.
+- Every request needs the local token.
+- Requests go to the one provider address you set, over HTTPS (HTTP only on the same computer). Redirects are refused, so a key cannot reach another host.
+- Keys and conversations are not stored on disk. Logs and diagnostics contain no prompts, answers or keys; the retry log contains the provider's error messages.
+- On same-API routes, a provider's own error is passed to the local client unchanged.
 
 ## Supported versions
 
-Security fixes are released for the latest minor version only.
-
-| Version | Supported |
-|---|---|
-| 0.3.x | Yes |
-| Older versions | No — update with the installer command or `pip install -U protoverta` |
+Security fixes are released for the latest version only. Update with `python -m pip install --upgrade protoverta`, or through your launcher.
 
 ## Reporting a vulnerability
 

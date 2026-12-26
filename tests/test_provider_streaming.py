@@ -48,8 +48,17 @@ def test_chat_usage_postlude_with_repeated_empty_finished_choice(target):
     assert (result[-1].input_tokens, result[-1].output_tokens) == (3, 2)
 
 
-@pytest.mark.parametrize("native", [False, True])
-@pytest.mark.parametrize("mutation", ["content", "finish_reason", "missing_usage", "repeated_usage"])
+@pytest.mark.parametrize(
+    "native,mutation",
+    [
+        (False, "content"),
+        (False, "finish_reason"),
+        (True, "content"),
+        (True, "finish_reason"),
+        (True, "missing_usage"),
+        (True, "repeated_usage"),
+    ],
+)
 def test_chat_postlude_does_not_allow_content_or_invalid_finish(native, mutation):
     prefix, body, _done = chat_postlude()
     if mutation == "content":

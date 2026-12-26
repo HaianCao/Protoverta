@@ -1,6 +1,6 @@
 import pytest
 
-from protoverta.capabilities import _prefix
+from protoverta.capabilities import provider_prefix
 from protoverta.server import GatewayConfig
 
 
@@ -26,7 +26,7 @@ from protoverta.server import GatewayConfig
 )
 def test_invalid_url_is_rejected_by_gateway_and_capability_identity(value):
     with pytest.raises(ValueError):
-        _prefix(value)
+        provider_prefix(value)
     with pytest.raises(ValueError):
         GatewayConfig("chat", value, "synthetic-key", "synthetic-local")
 
@@ -41,5 +41,5 @@ def test_invalid_url_is_rejected_by_gateway_and_capability_identity(value):
     ],
 )
 def test_valid_ports_encoded_paths_and_ipv6_are_preserved(value):
-    assert _prefix(value) == value
+    assert provider_prefix(value) == value
     assert GatewayConfig("chat", value, "synthetic-key", "synthetic-local").upstream_url == value + "/chat/completions"

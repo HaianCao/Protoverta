@@ -8,6 +8,8 @@ from urllib.request import Request, urlopen
 import pytest
 
 from protoverta.core import Protocol
+from protoverta.gateway_request import prepare_request
+from protoverta.resources import RequestBudget
 from protoverta.server import GatewayConfig, gateway_session, make_handler, serve
 
 
@@ -361,7 +363,10 @@ def test_client_disconnect_stops_upstream_stream_processing(disconnect):
         json.dumps({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "visible"}}),
     )
     upstream = Upstream(first + b"irrelevant trailing bytes")
-    handler._stream(upstream, Protocol.MESSAGES, Protocol.CHAT)
+    handler._protocol = Protocol.CHAT
+    handler._budget = RequestBudget(config.timeout, config.total_timeout, config.progress_timeout)
+    request = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 9, "stream": True}
+    handler._stream(upstream, prepare_request(config, request, Protocol.CHAT))
     assert upstream.tell() < len(first) + len(b"irrelevant trailing bytes")
     assert handler._trace.outcome == "client_disconnected"
 

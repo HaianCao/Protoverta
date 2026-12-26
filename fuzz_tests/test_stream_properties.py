@@ -93,7 +93,9 @@ def test_arbitrary_unicode_json_and_byte_boundaries_round_trip(source, target, t
 @given(cuts=PARTITIONS, text=UNICODE)
 def test_missing_terminal_never_commits_success(source, target, cuts, text):
     events = SSEParser().feed(wire(source, text, {}))
-    truncated = b"".join(encode_sse(event.event, event.data) for event in events[:-1])
+    # Chat is complete at its finish reason; the [DONE] after it may be missing.
+    end = next(i for i, event in enumerate(events) if '"finish_reason": "' in event.data) if source == "chat" else -1
+    truncated = b"".join(encode_sse(event.event, event.data) for event in events[:end])
     pipe = StreamTranscoder(source, target, messages_usage_policy="deferred")
     output = bytearray()
     with pytest.raises(StreamError):

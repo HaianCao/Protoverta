@@ -11,8 +11,8 @@ Python 3.11 or newer. The runtime has no dependencies.
 ```powershell
 python -m pip install -e ".[test,typing]"
 python -m pytest
-python -m ruff check src tests sdk_tests scripts
-python -m ruff format --check .
+python -m ruff check src tests sdk_tests scripts fuzz_tests
+python -m ruff format --check src tests sdk_tests scripts fuzz_tests
 python scripts/check_types.py
 ```
 

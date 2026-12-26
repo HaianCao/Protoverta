@@ -233,7 +233,7 @@ def test_registry_rejection_happens_before_network_in_native_and_translated_rout
     assert calls == []
 
 
-def test_gateway_mid_system_allowlist_is_exact_and_keeps_invalid_history_rejected():
+def test_gateway_mid_system_allowlist_is_exact_and_other_instructions_become_user_text():
     captured = []
 
     def upstream(request, *, timeout):
@@ -272,11 +272,10 @@ def test_gateway_mid_system_allowlist_is_exact_and_keeps_invalid_history_rejecte
             ("verified", ["user", "assistant", "developer"]),
         ):
             body = {"model": model, "input": [{"role": role, "content": "text"} for role in roles]}
-            with pytest.raises(HTTPError) as caught:
-                post(url, body)
-            assert caught.value.code == 422
-            caught.value.close()
-    assert len(captured) == 1
+            with post(url, body) as response:
+                assert response.status == 200
+            assert "system" not in [message["role"] for message in captured[-1]["messages"]]
+            assert "<system-reminder>" in json.dumps(captured[-1]["messages"][-1])
 
 
 @pytest.mark.parametrize("tools", [1, True, "tool", {}, [1], [None]])

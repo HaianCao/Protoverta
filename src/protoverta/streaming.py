@@ -11,12 +11,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, ClassVar, TypedDict
 
+from .chat_compat import ToolDeltas, call_arguments, carries_output, drop_empty_fields, finish_reason
 from .core import (
     ConversionError,
     Protocol,
     _arguments,
     _decode_usage,
-    _drop_null_legacy,
     _reported_service_tier,
     _validate_response_item,
 )
@@ -28,6 +28,10 @@ from .sse import SSEEvent
 
 class StreamError(ValueError):
     """Malformed, unsupported, or prematurely terminated upstream stream."""
+
+
+class EmptyAnswerError(StreamError):
+    """The model ended its answer without text and without a tool call."""
 
 
 class UnsupportedStreamFeatureError(StreamError):
@@ -49,7 +53,7 @@ class UnsupportedReasoningError(StreamError):
     """A known reasoning feature has no enabled, lossless target mapping."""
 
     def __init__(self) -> None:
-        # Fixed text only: upstream field values must not enter client errors.
+        # Fixed text: values from the provider must not reach the client's error message.
         super().__init__(
             "unsupported reasoning output (reasoning_content/thinking/opaque state) under the current strict policy"
         )
@@ -222,9 +226,8 @@ class StreamDecoder:
         if type(omit_reasoning) is not bool:
             raise TypeError("omit_reasoning must be a boolean")
         self.public_reasoning = public_reasoning
-        # Explicit policy: reasoning the client did not ask for (and that this
-        # route cannot represent) is dropped instead of failing the request.
-        # Nothing is fabricated or forwarded; ``omitted_reasoning`` records it.
+        # Reasoning that the client did not ask for and this route cannot carry is dropped instead
+        # of failing the request. ``omitted_reasoning`` records it.
         self.omit_reasoning = omit_reasoning
         self.omitted_reasoning = False
         self.reasoning_closed = False
@@ -237,6 +240,8 @@ class StreamDecoder:
         self.input_tokens: int | None = None
         self.output_tokens: int | None = None
         self.tools: dict[int, _Tool] = {}
+        self.chat_tools = ToolDeltas()
+        self.saw_text = False
         self.blocks: dict[int, str] = {}
         self.seen_blocks: set[int] = set()
         self.items: dict[int, tuple[str, str]] = {}
@@ -279,14 +284,8 @@ class StreamDecoder:
         return self._probabilities(container.get("logprobs")) or []
 
     def _tier(self, value: Any) -> None:
-        try:
-            reported = _reported_service_tier(value)
-        except ConversionError as exc:
-            raise StreamError(str(exc)) from exc
-        if reported is not None:
-            if self.service_tier is not None and reported != self.service_tier:
-                raise StreamError("upstream service_tier changed within a Chat stream")
-            self.service_tier = reported
+        # The last report describes how the finished response was served.
+        self.service_tier = _reported_service_tier(value) or self.service_tier
 
     def _usage(self, usage: dict[str, Any]) -> None:
         self.raw_usage.update(usage)
@@ -314,6 +313,11 @@ class StreamDecoder:
                 return []
             raise StreamError("event after stream completion")
         return self._PROTOCOL_EVENTS[self.protocol](self, event)
+
+    @property
+    def only_done_missing(self) -> bool:
+        """The answer is complete; the server just never sent Chat's ``[DONE]``."""
+        return self.protocol == Protocol.CHAT and self.reason is not None and not self.ended
 
     def finish(self) -> None:
         if not self.ended:
@@ -354,8 +358,10 @@ class StreamDecoder:
         for tool in self.tools.values():
             if not tool.opened or not tool.closed:
                 raise StreamError("stream completed with an unfinished tool call")
-            if tool.tool_type == "function":
+            # An output limit may cut the last call short; the client is told.
+            if tool.tool_type == "function" and reason != "length":
                 _valid_arguments(tool.arguments, "tool arguments")
+        reason = finish_reason(reason, has_calls=self.saw_tool, has_output=self.saw_text)
         if reason != "length" and (reason == "tool_calls") != self.saw_tool:
             raise StreamError("finish reason disagrees with tool calls")
         self.ended = True
@@ -370,64 +376,87 @@ class StreamDecoder:
             )
         ]
 
+    def _close_tool(self, index: int, tool: _Tool, *, truncated: bool = False) -> list[Delta]:
+        """End a call, completing the ``{}`` some servers omit for no parameters.
+
+        ``truncated`` marks arguments an output limit may have cut short; the
+        end delta then carries the reason instead of failing the whole answer.
+        """
+        deltas = []
+        if tool.tool_type == "function":
+            completed = call_arguments(tool.arguments)
+            if completed != tool.arguments and not truncated:
+                tool.arguments += completed
+                deltas.append(
+                    Delta("tool_delta", index=index, item_id=tool.item_id, call_id=tool.call_id, text=completed)
+                )
+            if truncated:
+                try:
+                    _arguments(tool.arguments, "tool arguments")
+                except ConversionError:
+                    pass
+                else:
+                    truncated = False
+            else:
+                _valid_arguments(tool.arguments, "tool arguments")
+        tool.closed = True
+        deltas.append(
+            Delta(
+                "tool_end",
+                index=index,
+                item_id=tool.item_id,
+                call_id=tool.call_id,
+                reason="length" if truncated else None,
+            )
+        )
+        return deltas
+
     def _chat(self, event: SSEEvent) -> list[Delta]:
         if event.data == "[DONE]":
             if self.reason is None:
                 raise StreamError("Chat [DONE] arrived before finish_reason")
-            for index in sorted(self.tools):
-                tool = self.tools[index]
+            deltas = []
+            for index, tool in sorted(self.tools.items()):
                 if not tool.opened:
                     raise StreamError("tool call ended before ID and name were known")
-                tool.closed = True
-            deltas = [
-                Delta("tool_end", index=i, call_id=t.call_id, item_id=t.item_id) for i, t in sorted(self.tools.items())
-            ]
+                deltas.extend(self._close_tool(index, tool, truncated=self.reason == "length"))
             return deltas + self._complete(self.reason)
         if event.event not in {"message", "chat.completion.chunk"}:
             raise StreamError(f"unsupported Chat SSE event: {event.event}")
         body = _json_event(event, "Chat chunk")
         if "error" in body and "choices" not in body:
             raise _reported_error(body)
-        if body.get("object") != "chat.completion.chunk":
+        if body.get("object") not in (None, "", "chat.completion.chunk"):
             raise StreamError("invalid Chat chunk object")
         self._tier(body.get("service_tier"))
-        deltas = self._start(body.get("model")) if not self.started else []
-        if body.get("model") != self.model:
-            raise StreamError("model changed within Chat stream")
         choices = body.get("choices")
         if not isinstance(choices, list) or len(choices) > 1:
             raise StreamError("Chat stream requires zero or one choice")
+        # Usage may arrive cumulatively with every chunk, with the finishing
+        # choice, after it, or several times; the last report is the total.
+        if body.get("usage") is not None:
+            self._usage(_obj(body["usage"], "Chat usage"))
+        if not choices and not self.started:
+            return []  # Azure opens with a model-less, content-filter-only chunk.
+        deltas = self._start(body.get("model"), self.input_tokens, self.output_tokens) if not self.started else []
+        if body.get("model") not in (None, "", self.model):
+            raise StreamError("model changed within Chat stream")
         if not choices:
-            if self.reason is None or self.input_tokens is not None or self.output_tokens is not None:
-                raise StreamError("Chat usage chunk is out of order or duplicated")
-            usage = _obj(body.get("usage"), "Chat usage")
-            self._usage(usage)
             return deltas
         choice = _obj(choices[0], "Chat choice")
         probabilities = self._probabilities(choice.get("logprobs"), chat=True) if self.text_logprobs else None
         if _index(choice.get("index"), "Chat choice index") != 0:
             raise StreamError("unsupported Chat choice index")
+        reason = choice.get("finish_reason") or None
         if self.reason is not None:
-            # OpenRouter may repeat the finished choice in its usage postlude.
-            # Only an empty, unchanged completion with first-time usage qualifies.
-            delta = _obj(choice.get("delta"), "Chat usage delta")
-            if (
-                choice.get("index") == 0
-                and not choice.get("logprobs")
-                and choice.get("finish_reason") == self.reason
-                and set(delta) <= {"role", "content"}
-                and delta.get("role") in (None, "assistant")
-                and delta.get("content") in (None, "")
-                and isinstance(body.get("usage"), dict)
-                and self.input_tokens is None
-                and self.output_tokens is None
-            ):
-                self._usage(body["usage"])
-                return deltas
-            raise StreamError("Chat choice arrived after finish_reason")
+            # OpenRouter repeats the finished choice in its usage postlude.
+            delta = _obj(choice.get("delta") or {}, "Chat usage delta")
+            if carries_output(delta) or choice.get("logprobs") or reason not in (None, self.reason):
+                raise StreamError("Chat choice arrived after finish_reason")
+            return deltas
         if choice.get("index") != 0 or choice.get("logprobs") and not self.text_logprobs:
             raise StreamError("unsupported Chat choice index or logprobs")
-        delta = _drop_null_legacy(_obj(choice.get("delta"), "Chat delta"))
+        delta = drop_empty_fields(_obj(choice.get("delta") or {}, "Chat delta"))
         for field, value in delta.items():
             # OpenRouter streams unsigned public reasoning as ``reasoning``;
             # other servers use ``reasoning_content``. Never accept both.
@@ -469,7 +498,7 @@ class StreamDecoder:
         content = delta.get("content")
         if content is not None and not (self.public_reasoning and content == "" and not probabilities) or probabilities:
             if content:
-                self.reasoning_closed = True
+                self.reasoning_closed = self.saw_text = True
             value = _str(content if content is not None else "", "Chat content")
             if self.text_logprobs:
                 self.probability_text += value
@@ -480,7 +509,7 @@ class StreamDecoder:
             raise StreamError("Chat tool_calls must be an array or null")
         for partial in calls if calls is not None else []:
             self.reasoning_closed = True
-            partial = _obj(partial, "Chat tool delta")
+            partial = self.chat_tools.normalize(_obj(partial, "Chat tool delta"))
             index = _index(partial.get("index"), "Chat tool index")
             tool = self.tools.setdefault(index, _Tool())
             kind = partial.get("type", "function")
@@ -514,19 +543,12 @@ class StreamDecoder:
                     deltas.append(Delta("tool_delta", index=index, call_id=tool.call_id, text=arguments))
                 elif arguments:
                     raise StreamError("Chat tool arguments preceded its ID/name")
-        reason = choice.get("finish_reason")
         if reason is not None:
             if reason == "content_filter":
                 raise UnsupportedStreamFeatureError("content_filter")
-            if self.reason is not None:
-                raise StreamError("duplicate Chat finish_reason")
             if reason not in ("stop", "tool_calls", "length"):
                 raise StreamError(f"unsupported Chat finish_reason: {reason}")
             self.reason = reason
-        if body.get("usage") is not None:
-            if reason is None:
-                raise StreamError("Chat usage requires a finishing choice or a usage postlude")
-            self._usage(_obj(body["usage"], "Chat usage"))
         return deltas
 
     def _messages(self, event: SSEEvent) -> list[Delta]:
@@ -607,16 +629,7 @@ class StreamDecoder:
             if active is None:
                 raise StreamError("Messages block_stop without block_start")
             if active == "tool":
-                tool = self.tools[index]
-                normalized = []
-                if tool.arguments == "":
-                    # Messages explicitly began with input={}; no JSON tokens
-                    # means that empty object, not an empty argument string.
-                    tool.arguments = "{}"
-                    normalized.append(Delta("tool_delta", index=index, call_id=tool.call_id, text="{}"))
-                _valid_arguments(tool.arguments, "tool arguments")
-                tool.closed = True
-                return normalized + [Delta("tool_end", index=index, call_id=tool.call_id)]
+                return self._close_tool(index, self.tools[index])
             return []
         if kind == "message_delta":
             if self.reason is not None or self.blocks:
@@ -901,11 +914,8 @@ class StreamDecoder:
                 raise StreamError("Responses tool identity changed")
             if item.get("input" if custom else "arguments") != tool.arguments:
                 raise StreamError("Responses tool argument deltas differ from completed item")
-            if not custom:
-                _valid_arguments(tool.arguments, "tool arguments")
-            tool.closed = True
             self.completed_items[index] = item
-            return [Delta("tool_end", index=index, item_id=item_id, call_id=tool.call_id)]
+            return self._close_tool(index, tool, truncated=item.get("status") == "incomplete")
         if item.get("type") != "message" or item.get("role") != "assistant":
             raise StreamError("Responses message item changed type or role")
         if self.text_parts.get(index) != "closed":
@@ -961,8 +971,8 @@ class StreamDecoder:
             raise StreamError("incomplete Responses item in completed response")
         usage = _obj(response.get("usage") or {}, "Responses usage")
         self._usage(usage)
-        # Created snapshots may still describe a requested processing mode.
-        # Only the terminal response supplies the final reported tier.
+        # The first event may still name the mode that was asked for; only the last one reports the
+        # tier used.
         self._tier(response.get("service_tier"))
         return self._complete(reason)
 

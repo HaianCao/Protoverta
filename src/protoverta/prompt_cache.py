@@ -9,7 +9,7 @@ from .core import Protocol
 from .errors import ConversionError
 
 if TYPE_CHECKING:
-    from .server import GatewayConfig
+    from .gateway_config import GatewayConfig
 
 
 class CacheCheckpoint:

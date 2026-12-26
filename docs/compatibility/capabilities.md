@@ -1,99 +1,78 @@
-# Recorded provider/model capabilities
+# Capability records
 
-`CapabilityRegistry` holds operator-recorded observations for an exact API
-prefix, upstream protocol and model ID. It does not infer support from a model
-name, an HTTP 200, or a model-catalog entry. Records include an ISO `checked_at`
-date and a documentation/probe `evidence` description. Entries do not expire
-automatically; operators must refresh observations when providers change.
+A provider's model list does not say what a model can do through a given API. In a capability record you write down what you know about one exact model. The gateway then refuses requests the model cannot handle before they are sent, with a clear error instead of the provider's.
 
-Each feature is true, false, or unknown (omitted). Prefix hostnames are normalized
-case-insensitively and trailing slashes are removed; paths, model IDs and
-protocols remain distinct. No wildcard, cross-protocol or cross-vendor inheritance
-is performed. Duplicate entries and URLs containing credentials/query/fragment
-are rejected. The JSON registry is bounded at 2 MiB and must not contain secrets.
+Records are optional. Nothing is guessed from a model's name.
 
-The feature vocabulary also includes `strict_tools` (ordinary strict function
-definitions), `stop_sequences` (request controls), and `image_tool_results`
-(distinct from ordinary user `images`). These are checked on the actual
-outbound representation, not inferred from a provider name or tool schema text.
-`custom_tools` separately covers native custom definitions and history. Ordinary
-function support does not imply custom-tool or grammar support. No actual
-provider/model has been newly certified for custom tools by these fixture tests.
+## The file
 
-See [the registry example](../../configs/capabilities.example.json) for its
-versioned JSON format. The example is illustrative, not verified provider data.
+```json
+{
+  "schema_version": 2,
+  "models": [{
+    "base_url": "https://provider.example/v1",
+    "protocol": "chat",
+    "model": "exact-model-id",
+    "features": {"text": true, "streaming": true, "tools": true, "images": false},
+    "context_window_tokens": 131072,
+    "max_output_tokens": 16384,
+    "reasoning_efforts": ["low", "high"],
+    "checked_at": "2026-12-01",
+    "evidence": "Where you know this from: a documentation page or a test"
+  }]
+}
+```
+
+Start the gateway with `--capabilities-file FILE`, or set `capabilities_file` for a provider in the launchers' `config.toml`.
+
+- A record applies to exactly this address, API and model ID.
+- A feature is `true`, `false`, or left out for "unknown". Requests that need a `false` feature are refused.
+- With `--require-verified-capabilities`, unknown features are refused as well.
+- Records do not expire. Update them when the provider changes.
+
+**Features:** `text`, `streaming`, `tools`, `forced_tool_choice`, `strict_tools`, `custom_tools`, `hosted_tools`, `images`, `image_tool_results`, `documents`, `audio`, `video`, `json_object`, `json_schema`, `strict_json_schema`, `reasoning_effort`, `public_reasoning`, `temperature`, `top_p`, `frequency_penalty`, `presence_penalty`, `stop_sequences`, `text_logprobs`, `mid_conversation_system`, `prompt_caching`, `compaction`.
+
+A record does not switch anything on: a feature Protoverta cannot convert stays refused.
+
+## Limits
+
+`max_output_tokens` and `reasoning_efforts` refuse requests above the maximum or with another effort; the request is not adjusted. `context_window_tokens` is used by the [check of the context window](token-counting.md#checking-the-context-window-first). These fields need `schema_version` 2 or higher.
+
+## In Python
 
 ```python
 from protoverta import CapabilityRegistry
 
 registry = CapabilityRegistry.load("capabilities.json")
 report = registry.preflight(
-    "https://provider.example/v1", "chat",
-    {"model": "your-model-id", "stream": True,
-     "messages": [{"role": "user", "content": "Hello"}]},
-    require_verified=True,
+    "https://provider.example/v1",
+    "chat",
+    {"model": "exact-model-id", "stream": True, "messages": [{"role": "user", "content": "Hello"}]},
 )
 print(report.supported, report.unknown, report.unsupported)
 ```
 
-By default preflight blocks explicit false entries and reports unknown features.
-`require_verified=True` additionally blocks missing observations. A report
-contains only feature names, not prompts, credentials or response bodies.
-`request_features()` inspects outbound options; it does not validate or convert
-the request itself. Convert first when using the library directly.
+The gateway takes the registry as `GatewayConfig(capabilities=registry)`.
 
-The gateway checks the final outbound request after compatibility profiles,
-conversion, and reasoning overrides, before any upstream network call. This
-applies to both native and translated requests:
+## Testing a route with `doctor`
 
-```text
---capabilities-file capabilities.json
---require-verified-capabilities
+A **route** is the way from a client's API through Protoverta to one model. The launchers can test one:
+
+```console
+codex-ca doctor -p PROVIDER -m MODEL --allow-live --report report.json
+claude-ca doctor -p PROVIDER -m MODEL --allow-live --check tools --check streaming_tools
 ```
 
-The Python options are `GatewayConfig(..., capabilities=registry,
-require_verified_capabilities=True)`. Omitting the registry keeps existing
-behavior. Requiring verified capabilities without a registry is an error.
+It sends up to eight short requests, which may cost money; without `--allow-live` it sends none. The checks are `text`, `streaming`, `tools`, `streaming_tools`, `tool_result` and `history_replay`. The gateway must be in use for this provider.
 
-Recognized features: `text`, `streaming`, `tools`, `forced_tool_choice`,
-`json_object`, `json_schema`, `strict_json_schema`, `reasoning_effort`, `public_reasoning`, `images`,
-`top_p`, `mid_conversation_system`, `custom_tools`, `strict_tools`,
-`stop_sequences`, and `image_tool_results`. Feature detection inspects content, not arbitrary
-tool schema properties. Records cannot enable conversions the core does not
-implement: for example, an image-capable model does not enable image tool results
-targeting Chat or provider-owned Files API IDs. Messages/Responses image tool
-results require their separate feature observation. Ordinary user image inputs
-have a separate [portable contract](images.md).
+`--report` writes what worked into a new file with `schema_version` 3, under `routes`. A failed check is left out, because the cause may be the network or the key. To use the report, set it as `capabilities_file`.
 
-Both consumer development branches expose the registry path and strict option
-in their provider editors. Paths are resolved relative to the configuration
-file, not the working directory. Basic launch checks run before setup hands off
-the terminal; each actual outbound request is checked again for tools, formats
-and other recognized features. The editors reference a registry file; they do
-not create observations or claim support from the model catalog. These changes
-were published with the pinned `0.3.0a5` preview release. The `0.3.0a6` preview
-adds user images and opt-in unsigned public reasoning; earlier wheels do not
-contain those conversions.
+## Allowing tested routes only
 
-## Recorded limits (schema version 2)
+| Gateway option | Launcher (`gateway_runtime`) | Refuses |
+| --- | --- | --- |
+| `--require-verified-routes` | `require_verified_routes` | Routes without a record |
+| `--require-current-evidence` | `require_current_evidence` | Records made with another version of Protoverta or other profiles |
+| `--evidence-max-age-days N` | `evidence_max_age_days` | Records older than N days |
 
-Version 1 registries remain supported unchanged. Version 2 optionally adds
-`max_output_tokens`, `context_window_tokens` (positive integers), and
-`reasoning_efforts` (a nonempty array of distinct known effort strings) per
-model record. The original exact prefix/protocol/model scope and dated evidence
-requirements still apply. These fields are rejected in version 1 instead of
-silently changing its meaning.
-
-Preflight rejects an explicit output budget exceeding a recorded maximum and
-an explicit effort not in a recorded allowlist, before upstream I/O. It never
-clamps the request, picks a different effort or infers a limit from error text.
-Absent limits mean unknown, not unlimited or verified. `require_verified`
-continues to require feature observations; it does not require every optional
-numeric metadata field to be present.
-
-The context-window value is metadata only: without an exact tokenizer and a
-protocol/model-specific accounting contract, the gateway does not pretend it
-can calculate an accurate input budget. Retrieve an immutable record through
-`registry.lookup(base_url, protocol, model)`; no record inheritance or model-name
-heuristic is used. Effort metadata does not enable nonportable conversions in
-the strict core, which still maps only its documented effort subset.
+A route record matches the address, API, model, client API, streaming, client profile and conversion options exactly. In Python, `route_policies(config)` returns the options to record.

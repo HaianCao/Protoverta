@@ -12,7 +12,7 @@ from urllib.request import Request
 
 import smoke_clients
 
-from protoverta import server
+from protoverta import gateway_handler
 from protoverta.core import Protocol
 
 
@@ -24,7 +24,7 @@ def run(client, *, pause_seconds=0.3, heartbeat_interval=0.03):
     ):
         raise ValueError("Require 0 < heartbeat interval < fixture pause <= 30 seconds")
     keepalives = []
-    original_writer = server.StreamHeartbeatWriter
+    original_writer = gateway_handler.StreamHeartbeatWriter
 
     @contextmanager
     def paused_fixture(open_upstream):
@@ -65,8 +65,8 @@ def run(client, *, pause_seconds=0.3, heartbeat_interval=0.03):
 
     with (
         patch.object(smoke_clients, "fixture_server", paused_fixture),
-        patch.object(server, "StreamHeartbeatWriter", writer),
-        patch.object(server, "STREAM_HEARTBEAT_INTERVAL", heartbeat_interval),
+        patch.object(gateway_handler, "StreamHeartbeatWriter", writer),
+        patch.object(gateway_handler, "STREAM_HEARTBEAT_INTERVAL", heartbeat_interval),
     ):
         result = smoke_clients.run_smoke(client, Protocol.CHAT)
     return {

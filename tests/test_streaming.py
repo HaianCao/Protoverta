@@ -364,11 +364,12 @@ def test_messages_target_rejects_unknown_initial_usage():
         encoder.feed(Delta("start", model="example-model"))
 
 
-def test_responses_target_rejects_missing_final_usage():
+def test_responses_target_omits_usage_the_provider_did_not_report():
     encoder = StreamEncoder("responses")
     encoder.feed(Delta("start", model="example-model"))
-    with pytest.raises(StreamError, match="requires input and output"):
-        encoder.feed(Delta("finish", reason="stop"))
+    event = encoder.feed(Delta("finish", reason="stop"))[-1]
+    assert event.event == "response.completed"
+    assert json.loads(event.data)["response"].get("usage") is None
 
 
 def test_messages_target_rejects_interleaved_tool_calls():
@@ -481,9 +482,7 @@ def test_responses_rejects_unsupported_content_metadata(kind, part):
     )
     with pytest.raises(
         StreamError,
-        match="refusal cannot be preserved"
-        if part.get("type") == "refusal"
-        else "unsupported Responses content part metadata",
+        match="declined to answer" if part.get("type") == "refusal" else "unsupported Responses content part metadata",
     ):
         decoder.feed(responses(kind, 2, output_index=0, content_index=0, item_id="msg_1", part=part))
 

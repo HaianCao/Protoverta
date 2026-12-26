@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from .core import ConversionError, Protocol, _check_function_names
 from .json_wire import decode_json
+from .lenient_stream import LenientDecoder, answer_events, json_answer, native_events
 from .resources import StreamLimits
-from .sse import SSEParser, encode_sse
+from .sse import SSEEvent, SSEParser, encode_sse
 from .stream_encoder import StreamEncoder
 from .streaming import Delta, DeltaTransform, StreamDecoder, StreamError, UnsupportedReasoningError
 
 if TYPE_CHECKING:
-    from .sse import SSEEvent
     from .tool_policy import BoundToolPolicy
 
 
@@ -113,7 +113,9 @@ class StreamTranscoder:
         text_logprobs: bool = False,
         max_top_logprobs: int | None = None,
         omit_reasoning: bool = False,
+        decoder: LenientDecoder | None = None,
     ) -> None:
+        """``decoder`` replaces the strict reading of the provider's stream."""
         self.source = Protocol(source)
         self.target = Protocol(target)
         if messages_usage_policy not in {"strict", "deferred"}:
@@ -126,9 +128,14 @@ class StreamTranscoder:
                 "incremental Messages output needs input_tokens at stream start; this source reports usage later"
             )
         self.order = _MessagesOrder(max_pending_bytes) if cross_messages else None
-        self.parser = SSEParser()
+        self.lenient = decoder
+        self.parser = SSEParser(errors="strict" if decoder is None else "replace")
+        #: The start of a body that is not a stream; None once events were seen.
+        self.plain: bytearray | None = None if decoder is None else bytearray()
+        #: Whether the server ignored ``stream: true``; None until the first visible byte.
+        self.reads_whole: bool | None = None
         limit = max_top_logprobs if max_top_logprobs is not None else (request_context or {}).get("top_logprobs")
-        self.decoder = StreamDecoder(
+        self.decoder: StreamDecoder = decoder or StreamDecoder(
             self.source,
             public_reasoning=public_reasoning,
             text_logprobs=text_logprobs,
@@ -143,6 +150,7 @@ class StreamTranscoder:
             public_reasoning=public_reasoning,
             request_context=request_context,
             text_logprobs=text_logprobs,
+            check_arguments=decoder is None,
         )
         self.tool_name_transform = tool_name_transform
         self.delta_transform = delta_transform
@@ -156,11 +164,23 @@ class StreamTranscoder:
         if self._closed:
             raise StreamError("stream already finished")
         self.limits.consume(chunk)
-        output = bytearray()
+        if self.plain is not None:
+            self.plain += chunk
+            if self.reads_whole is None and (start := bytes(self.plain).lstrip()):
+                self.reads_whole = start[:1] in (b"{", b"<")
+            if self.reads_whole is not False:
+                return b""
+            chunk, self.plain = bytes(self.plain), None
+        return self._translate(self._parse(chunk))
+
+    def _parse(self, chunk: bytes) -> list[SSEEvent]:
         try:
-            events = self.parser.feed(chunk)
+            return self.parser.feed(chunk)
         except (UnicodeError, ValueError) as exc:
             raise StreamError(str(exc)) from exc
+
+    def _translate(self, events: Iterable[SSEEvent]) -> bytes:
+        output = bytearray()
         for event in events:
             self.limits.observe(event)
             for decoded in self.decoder.feed(event):
@@ -205,14 +225,21 @@ class StreamTranscoder:
     def finish(self) -> bytes:
         if self._closed:
             raise StreamError("stream already finished")
+        tail = b""
+        if self.lenient is not None:
+            # Some servers close without the blank line that ends an event.
+            answer = answer_events(json_answer(bytes(self.plain)), self.source) if self.plain else self._parse(b"\n\n")
+            tail = self._translate(answer)
         try:
             self.parser.finish(strict=True)
         except ValueError as exc:
             raise StreamError(str(exc)) from exc
+        if self.decoder.only_done_missing:
+            tail += self._translate([SSEEvent("message", "[DONE]")])
         self.decoder.finish()
         self.encoder.finish()
         self._closed = True
-        return self._terminal
+        return tail + self._terminal
 
 
 class _LifecycleValidator:
@@ -267,7 +294,7 @@ class _LifecycleValidator:
     def feed(self, event: SSEEvent) -> None:
         if self.ended:
             if (
-                self.protocol == Protocol.RESPONSES
+                self.protocol != Protocol.CHAT
                 and event.event == "message"
                 and event.data == "[DONE]"
                 and not self.saw_trailing_done
@@ -369,16 +396,20 @@ class _LifecycleValidator:
                     raise StreamError("Messages stopped before content/stop reason completed")
                 self.ended = True
             return
-        sequence = self._index(body, "sequence_number")
-        if sequence <= self.sequence:
-            raise StreamError("Responses sequence_number did not increase")
-        self.sequence = sequence
+        if not kind.startswith("response."):
+            return  # Provider notices such as keepalives and rate limits.
+        if "sequence_number" in body:  # Some compatible servers do not number events.
+            sequence = self._index(body, "sequence_number")
+            if sequence <= self.sequence:
+                raise StreamError("Responses sequence_number did not increase")
+            self.sequence = sequence
         if kind == "response.created":
             if self.started:
                 raise StreamError("duplicate response.created")
             self.started = True
         elif not self.started:
-            raise StreamError("Responses event before response.created")
+            if kind != "response.queued":
+                raise StreamError("Responses event before response.created")
         elif kind == "response.output_item.added":
             index = self._index(body, "output_index")
             if index in self.seen_items:
@@ -387,9 +418,10 @@ class _LifecycleValidator:
             self.open_items.add(index)
         elif kind == "response.output_item.done":
             index = self._index(body, "output_index")
-            if index not in self.open_items:
-                raise StreamError("Responses output item done without added")
-            self.open_items.remove(index)
+            if index in self.seen_items and index not in self.open_items:
+                raise StreamError("duplicate Responses output item")
+            self.seen_items.add(index)  # The finished item is whole, announced or not.
+            self.open_items.discard(index)
         elif kind in {"response.completed", "response.incomplete"}:
             response = body.get("response")
             expected = "completed" if kind == "response.completed" else "incomplete"
@@ -423,8 +455,12 @@ class StreamValidator:
         max_stream_items: int = 1024,
         max_tool_argument_bytes: int = 8 * 1024 * 1024,
         event_guard: Callable[[SSEEvent], object] | None = None,
+        whole_answers: bool = False,
     ) -> None:
         self.parser = SSEParser()
+        #: The body of a server that ignored ``stream: true``; None once events were seen.
+        self.plain: bytearray | None = bytearray() if whole_answers else None
+        self.reads_whole = False
         self.decoder = _LifecycleValidator(protocol)
         self.limits = StreamLimits(max_stream_bytes, max_stream_items, max_tool_argument_bytes)
         self._terminal = b""
@@ -435,10 +471,21 @@ class StreamValidator:
         if self._closed:
             raise StreamError("stream already finished")
         self.limits.consume(chunk)
+        if self.plain is not None:
+            self.plain += chunk
+            if not self.reads_whole:
+                start = bytes(self.plain).lstrip()
+                self.reads_whole = start.startswith(b"{")
+            if self.reads_whole or not start:
+                return b""
+            chunk, self.plain = bytes(self.plain), None
         try:
             events = self.parser.feed(chunk)
         except (UnicodeError, ValueError) as exc:
             raise StreamError(str(exc)) from exc
+        return self._forward(events)
+
+    def _forward(self, events: Iterable[SSEEvent]) -> bytes:
         output = bytearray()
         for event in events:
             self.limits.observe(event)
@@ -449,8 +496,7 @@ class StreamValidator:
                 except StreamError:
                     raise
                 except ValueError as exc:
-                    # Keep guard faults in the stream taxonomy so a gateway
-                    # that already sent SSE headers reports an SSE error.
+                    # Reported as a stream error, because the SSE headers may already be sent.
                     raise StreamError(f"native stream guard rejected an event: {type(exc).__name__}") from exc
             wire = encode_sse(event.event, event.data, id=event.id)
             if self.decoder.ended:
@@ -462,10 +508,13 @@ class StreamValidator:
     def finish(self) -> bytes:
         if self._closed:
             raise StreamError("stream already finished")
+        tail = b""
+        if self.plain is not None and self.plain.strip():
+            tail = self._forward(native_events(json_answer(bytes(self.plain)), self.decoder.protocol))
         try:
             self.parser.finish(strict=True)
         except (UnicodeError, ValueError) as exc:
             raise StreamError(str(exc)) from exc
         self.decoder.finish()
         self._closed = True
-        return self._terminal
+        return tail + self._terminal

@@ -125,7 +125,7 @@ def test_stream_restores_added_done_and_terminal_snapshot(source):
     assert all((item["name"], item["namespace"], item["call_id"]) == ("lookup", "crm", "c1") for item in items)
 
 
-@pytest.mark.parametrize("mutation", ["duplicate", "nested", "custom", "strict", "unknown", "collision"])
+@pytest.mark.parametrize("mutation", ["duplicate", "nested", "custom", "strict", "unknown"])
 def test_unsafe_namespace_shapes_are_rejected(mutation):
     request = body()
     namespace = request["tools"][1]
@@ -135,10 +135,8 @@ def test_unsafe_namespace_shapes_are_rejected(mutation):
         namespace["tools"][0]["type"] = "namespace" if mutation == "nested" else "custom"
     elif mutation == "strict":
         namespace["tools"][0]["strict"] = True
-    elif mutation == "unknown":
-        namespace["defer_loading"] = True
     else:
-        request["tools"][0]["name"] = NamespaceMap().alias("crm", "lookup")
+        namespace["defer_loading"] = True
     with pytest.raises(ConversionError):
         NamespaceMap().prepare(request)
 
@@ -152,13 +150,39 @@ def test_unknown_alias_rejects_stream_without_fabricated_success():
         encoder.feed(Delta("tool_start", index=0, call_id="c1", name="pv_ns_unknown"))
 
 
-def test_historical_flat_function_cannot_collide_with_generated_alias():
+def restored_pair(mapper, name):
+    item = mapper.restore({"item": {"type": "function_call", "name": name}})["item"]
+    return item.get("namespace"), item["name"]
+
+
+def test_models_see_readable_names():
+    mapper = NamespaceMap()
+    names = [tool["name"] for tool in mapper.prepare(body())["tools"]]
+    assert names == ["lookup", "crm__lookup", "mail__lookup"]
+    assert restored_pair(mapper, "crm__lookup") == ("crm", "lookup")
+
+
+@pytest.mark.parametrize("where", ["tool", "history"])
+def test_flat_function_with_the_readable_name_keeps_it(where):
     request = body()
-    request["input"] = [
-        {"type": "function_call", "name": NamespaceMap().alias("crm", "lookup"), "call_id": "old", "arguments": "{}"}
-    ]
-    with pytest.raises(ConversionError, match="collides"):
-        NamespaceMap().prepare(request)
+    if where == "tool":
+        request["tools"][0]["name"] = "crm__lookup"
+    else:
+        request["input"] = [{"type": "function_call", "name": "crm__lookup", "call_id": "old", "arguments": "{}"}]
+    mapper = NamespaceMap()
+    alias = mapper.prepare(request)["tools"][1]["name"]
+    assert alias.startswith("pv_ns_")
+    assert restored_pair(mapper, alias) == ("crm", "lookup")
+    assert restored_pair(mapper, "crm__lookup") == (None, "crm__lookup")
+
+
+def test_ambiguous_and_long_names_stay_distinct_and_valid():
+    mapper = NamespaceMap()
+    pairs = [("a", "b__c"), ("a__b", "c"), ("n" * 60, "f" * 60)]
+    aliases = [mapper.alias(*pair) for pair in pairs]
+    assert len(set(aliases)) == 3 and all(len(alias) <= 64 for alias in aliases)
+    assert [restored_pair(mapper, alias) for alias in aliases] == pairs
+    assert [mapper.alias(*pair) for pair in pairs] == aliases
 
 
 def test_messages_direct_caller_is_portable_but_server_caller_is_not():

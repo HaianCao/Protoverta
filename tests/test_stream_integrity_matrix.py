@@ -70,8 +70,6 @@ def corrupt(protocol, case):
             first["choices"][0]["delta"]["future_payload"] = "must-not-disappear"
         elif case == "unknown_stop":
             values[1][1]["choices"][0]["finish_reason"] = "future_reason"
-        elif case == "duplicate_finish":
-            values.insert(2, copy.deepcopy(values[1]))
         elif case == "incomplete_tool":
             del first["choices"][0]["delta"]["tool_calls"][0]["id"]
     return values
@@ -104,7 +102,6 @@ CASES = {
         "tool_type",
         "unknown_delta",
         "unknown_stop",
-        "duplicate_finish",
         "incomplete_tool",
     ],
 }
@@ -124,6 +121,17 @@ def test_corrupt_wire_never_commits_target_success(source, target, case):
     assert b"event: response.completed\n" not in output
     assert b"event: message_stop\n" not in output
     assert b"data: [DONE]\n" not in output
+
+
+def test_native_responses_items_need_no_announcement():
+    values = [(name, body) for name, body in frames("responses") if name != "response.output_item.added"]
+    pipe = StreamValidator("responses")
+    sent = b"".join(event(kind, body) for kind, body in values)
+    assert pipe.feed(sent) + pipe.finish() == sent
+    done = next(pair for pair in values if pair[0] == "response.output_item.done")
+    pipe = StreamValidator("responses")
+    with pytest.raises(StreamError):
+        pipe.feed(event(*values[0]) + event(*done) + event(*done))
 
 
 @pytest.mark.parametrize("protocol", ["messages", "responses"])

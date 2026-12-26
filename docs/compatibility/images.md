@@ -1,53 +1,36 @@
-# User image input
+# Images, documents and other media
 
-The converter supports ordered text and image blocks in ordinary **user**
-messages across all six translated request routes. Both completed JSON and
-streaming requests use the same input converter. Output remains text/tools.
+Images and PDFs in user messages are converted in all six directions, for JSON and streaming requests. The gateway passes them on as they are: it never fetches a URL, reads a local file, uploads anything or re-encodes a picture. Answers contain text and tool calls only.
 
-| Source | Portable representation |
+## Images
+
+| API | How an image is written |
 | --- | --- |
-| Chat `image_url.url` | HTTP(S) URL or base64 data URL |
-| Responses `input_image.image_url` | HTTP(S) URL or base64 data URL |
-| Messages `image.source` | URL or `{type: "base64", media_type, data}` |
+| Chat | `image_url.url`: HTTP(S) URL or base64 data URL |
+| Responses | `input_image.image_url`: HTTP(S) URL or base64 data URL |
+| Messages | `image.source`: a URL, or `{type: "base64", media_type, data}` |
 
-PNG, JPEG, WebP and GIF media types are accepted. Base64 syntax is validated;
-the gateway does not decode image dimensions, determine whether a GIF is
-animated, or promise that the target model accepts the bytes. Provider size,
-dimension, animation and vision-capability restrictions still apply. The HTTP
-gateway's request-body limit also applies to base64 input.
+- **Formats:** PNG, JPEG, WebP and GIF. Base64 is checked for correct syntax; size, dimensions and animation are up to the provider.
+- **URLs** may have a query string, such as a signed URL. URLs with a user name, a fragment or spaces are refused.
+- **`detail`** is kept between Chat and Responses. Messages has no such setting, so in strict mode `low`, `high` and `original` are refused there.
 
-Image references and their order are retained exactly. The gateway never
-fetches URLs, reads local paths, creates Files API uploads, or transcodes bytes.
-HTTP(S) URLs may retain query strings (for example signed URLs); credentials,
-fragments and whitespace are rejected. Use trusted image hosts: the selected
-upstream provider, not Protoverta, retrieves these references.
+## What is converted
 
-Chat ↔ Responses preserves `detail` (`auto`, `low`, `high`, `original`).
-Messages has no equivalent selector: omitted/`auto` uses its default image
-handling; explicit `low`, `high` and `original` are rejected rather than dropped.
-This mapping does not guarantee identical resolution or token cost.
+| Content | Between Chat, Messages and Responses |
+| --- | --- |
+| PDF in a user message, as base64 up to 32 MiB | Converted in all directions |
+| PDF file name | Kept between Chat and Responses; Messages has no field for it |
+| PDF title, context and citations | Refused |
+| PDF by URL, uploaded file ID | Refused: only the original provider can read it |
+| Text parts in a tool result | Kept as parts between Messages and Responses, joined into one text for Chat |
+| Image or PDF in a tool result | Converted between Messages and Responses. A Chat tool message holds text only: strict mode refuses it, the client profiles attach it to the next user message, labelled with its call ID |
+| Audio, video, generated images | Refused |
+| Tools the provider runs itself (web search, file search, computer use) | Refused |
 
-Provider-owned `file_id`, assistant/generated images,
-PDF/audio/video and unknown image options remain errors on translated routes.
-Native requests are forwarded unchanged, subject to gateway transport limits.
-Capability records can mark `images` false or require explicit verified support;
-a `/models` listing alone is not evidence that vision works.
+"Refused" applies to translated routes. When client and provider speak the same API, everything is forwarded unchanged.
 
-Image-bearing tool results now map between Messages and Responses, preserving
-call IDs, tool-result ownership, text/image ordering and URL/base64 references.
-Their input conversion is shared by JSON and SSE requests. Chat targets still
-reject them: relocating tool images into user messages is not a strict mapping.
-Image detail selectors and provider-owned file IDs retain the restrictions above.
-Capability records distinguish `image_tool_results` from ordinary `images`.
-See [OpenAI function outputs](https://developers.openai.com/api/docs/guides/function-calling).
+In Python, the behaviour of the client profiles is `convert_request(..., arrange_history=True)`. A [capability record](capabilities.md) can state separately whether a model accepts `images`, `image_tool_results` and `documents`.
 
-One live SSE sample passed Responses → Chat through NVIDIA NIM
-`minimaxai/minimax-m3.1-flash`, with public reasoning enabled. The probe generated
-a 32×32 red-left/blue-right PNG and required both colors in the correct order in
-the answer. It did not send a user image. This verifies that sample/route, not
-all image formats/models or all six live routes. Reproduce with
-`scripts/probe_images.py --allow-live` and explicit source/upstream/model/key
-environment options.
+To try images with a real provider, run `scripts/probe_images.py --allow-live`.
 
-Sources: [OpenAI image inputs](https://developers.openai.com/api/docs/guides/images-vision)
-and [Anthropic vision](https://platform.claude.com/docs/en/build-with-claude/vision).
+References: [OpenAI images](https://developers.openai.com/api/docs/guides/images-vision), [OpenAI files](https://developers.openai.com/api/docs/guides/file-inputs), [Anthropic vision](https://platform.claude.com/docs/en/build-with-claude/vision).

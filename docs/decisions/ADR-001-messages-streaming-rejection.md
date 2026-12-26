@@ -1,38 +1,18 @@
-# ADR-001: Explicit policy for cross-protocol Messages streaming
+# ADR-001: Usage in translated Messages streams
 
-Status: accepted; strict rejection is retained, not a universal impossibility.
+Status: accepted
 
 ## Context
 
-Chat Completions and Responses generally report usage at completion. Messages
-starts with a usage object. The Anthropic SDK can apply cumulative input and
-output usage updates from `message_delta`. Requiring measured initial usage
-therefore prevents an exact incremental mapping, but not a useful opt-in bridge.
+A Messages stream reports input usage in its first event. Chat Completions and Responses report usage only at the end. An exact translation while the answer is still arriving is therefore impossible. The Anthropic SDK accepts a correction in `message_delta`.
 
 ## Decision
 
-- Default `messages_usage_policy="strict"` rejects Chat/Responses to Messages SSE.
-- Explicit `"deferred"` mode emits zero provisional initial usage and replaces it
-  with measured final usage, including cache breakdowns when supplied. Zero is
-  a compatibility placeholder, not a tokenizer measurement.
-- Final measured input and output usage are mandatory. Missing usage, malformed
-  arguments, upstream errors and premature EOF never emit successful completion.
-- Text is incremental. Overlapping function calls are serialized in first-start
-  order with bounded pending-block buffering, preserving IDs and arguments.
-- Terminal events are withheld until clean upstream EOF. This is not a buffered
-  JSON response replayed as if it had streamed incrementally.
-- Claude client compatibility is a separate opt-in profile. Telemetry/cache hints
-  are omitted, tool-result errors become labelled text, and the launcher disables
-  thinking and unsupported experimental capabilities for translated sessions.
-  Non-equivalent thinking/signature, hosted-tool and opaque compaction payloads
-  remain errors. Images and inline PDF inputs have explicit supported subsets;
-  see [images](../compatibility/images.md) and
-  [counting, caching and media](../compatibility/counting-caching-media.md).
-  Unsupported media still fails explicitly. Native Messages keeps its original payloads.
+- By default (`messages_usage_policy="strict"`), Chat or Responses streams are not translated to Messages.
+- With `"deferred"`, the first event reports zero, and `message_delta` reports the real usage at the end. If the provider reports none, zero remains; a complete answer is not discarded for that.
+- Text is passed on as it arrives. Tool calls that overlap are sent one after the other, in the order they started.
+- The end of the stream is sent only after the provider's stream has ended cleanly.
 
 ## Consequences
 
-Clients must tolerate provisional initial usage and final correction. Interim
-usage cannot be used as accurate context accounting. Native routing is preferred
-when full provider-specific functionality is required. Validate actual client
-versions with multi-tool smoke fixtures; these do not prove model capabilities.
+Clients must accept the correction and must not use the first number to measure the context. ClaudApter uses `"deferred"` for translated providers. Same-API routes are not affected.

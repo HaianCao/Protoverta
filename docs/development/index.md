@@ -1,17 +1,13 @@
 # Development
 
-How Protoverta is validated and released.
+How Protoverta is tested and released.
 
 ```{toctree}
 :maxdepth: 1
 
+testing
+conformance
+openresponses-audit
 ../releasing
 ../decisions/ADR-001-messages-streaming-rejection
-conformance
-harness-tools
-local-preview
-openresponses-audit
-operational-acceptance
-typing
-validation-matrix
 ```

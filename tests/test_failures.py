@@ -1,12 +1,16 @@
 import io
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 import pytest
 from test_gateway_capabilities import listener, post
 
+from protoverta.error_classes import error_detail, prompt_too_long
 from protoverta.failures import gateway_failure
-from protoverta.server import GatewayConfig
+from protoverta.server import GatewayConfig, gateway_session
 
 
 @pytest.mark.parametrize("target", ["chat", "messages", "responses"])
@@ -112,3 +116,91 @@ def test_transport_failure_does_not_expose_raw_exception(exception, status, code
     caught.value.close()
     assert json.loads(payload)["error"]["code"] == code
     assert b"private" not in payload
+
+
+OPENAI_WORDS = "This model's maximum context length is 8192 tokens. However, you requested 9100 tokens."
+
+
+@pytest.mark.parametrize(
+    "status,body,expected",
+    [
+        (400, {"error": {"message": OPENAI_WORDS}}, True),
+        (400, {"error": {"message": "Bad request", "code": "context_length_exceeded"}}, True),
+        (422, {"error": {"message": "Input is too long for requested model."}}, True),
+        (
+            400,
+            {
+                "error": {
+                    "message": "Provider returned error",
+                    "metadata": {"raw": json.dumps({"error": {"message": OPENAI_WORDS}})},
+                }
+            },
+            True,
+        ),
+        (400, {"error": {"message": "max_tokens 64000 exceeds the context window"}}, False),
+        (400, {"error": {"message": "temperature must be a number"}}, False),
+        (429, {"error": {"message": "too many tokens per minute"}}, False),
+    ],
+)
+def test_prompt_too_long_is_recognized_from_provider_wording(status, body, expected):
+    assert prompt_too_long(status, body) is expected
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ('{"error":{"message":"screening is down"}}', "Provider returned error: screening is down"),
+        ('{"detail":"Function not found"}', "Provider returned error: Function not found"),
+        ("model is rate-limited upstream", "Provider returned error: model is rate-limited upstream"),
+        ("<html>oops</html>", "Provider returned error"),
+        (None, "Provider returned error"),
+    ],
+)
+def test_generic_router_message_gains_the_provider_reason(raw, expected):
+    body = {"error": {"message": "Provider returned error", "code": 503, "metadata": {"raw": raw}}}
+    assert error_detail(body)[1] == expected
+
+
+def test_context_failure_uses_the_words_each_client_recognizes():
+    failure = gateway_failure(400, OPENAI_WORDS, code="context_length_exceeded")
+    assert failure.payload("messages")["error"]["message"].startswith("capability_rejected: prompt_too_long ")
+    assert failure.payload("responses")["error"]["code"] == "context_length_exceeded"
+    assert failure.payload("responses")["error"]["message"] == OPENAI_WORDS
+
+
+@pytest.mark.parametrize("client", ["messages", "responses"])
+@pytest.mark.parametrize("upstream", ["chat", "messages", "responses"])
+def test_gateway_reports_a_full_context_window_so_the_client_compacts(client, upstream):
+    raw = json.dumps({"error": {"type": "invalid_request_error", "message": OPENAI_WORDS}}).encode()
+
+    class Upstream(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(400)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    body = {"model": "m", "max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]}
+    if client == "responses":
+        body = {"model": "m", "max_output_tokens": 5, "input": "hi"}
+    try:
+        config = GatewayConfig(upstream, f"http://127.0.0.1:{server.server_port}/v1", "upstream-secret", "local-secret")
+        with gateway_session(config) as url:
+            request = Request(f"{url}/v1/{client}", json.dumps(body).encode(), {"Authorization": "Bearer local-secret"})
+            with pytest.raises(HTTPError) as caught:
+                urlopen(request, timeout=5)
+            error = json.loads(caught.value.read())["error"]
+            caught.value.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+    if client == "messages":
+        assert error["message"].startswith("capability_rejected: prompt_too_long")
+    else:
+        assert error["code"] == "context_length_exceeded"

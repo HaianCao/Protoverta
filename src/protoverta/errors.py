@@ -10,8 +10,8 @@ class UnsupportedFeatureError(ConversionError):
 
     def __init__(self, feature: str) -> None:
         messages = {
-            "refusal": "refusal cannot be preserved across protocols under the current strict policy",
-            "content_filter": "content-filter termination cannot be preserved across protocols under the current strict policy",
+            "refusal": "The model declined to answer (refusal). This connection cannot carry a refusal over as a normal answer.",
+            "content_filter": "The provider's content filter stopped this answer (content_filter).",
             "stop_sequence": "matched stop-sequence termination cannot be preserved across protocols under the current strict policy",
             "pause_turn": "Messages pause_turn continuation is provider-owned and cannot be translated across protocols; retain a native Messages route or finish the server-tool turn before switching",
             "stream_usage_policy": "translated stream_options requires streaming and include_usage=true",

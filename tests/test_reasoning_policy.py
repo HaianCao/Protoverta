@@ -9,7 +9,8 @@ from urllib.request import Request, urlopen
 import pytest
 
 from protoverta.core import ConversionError, Protocol
-from protoverta.server import GatewayConfig, apply_upstream_reasoning, make_handler
+from protoverta.gateway_request import apply_upstream_reasoning
+from protoverta.server import GatewayConfig, make_handler
 
 
 @pytest.mark.parametrize("protocol", list(Protocol))

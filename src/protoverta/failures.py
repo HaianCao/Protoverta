@@ -23,6 +23,7 @@ FailureKind = Literal[
 ]
 FailurePhase = Literal["request", "preflight", "admission", "upstream", "response", "stream"]
 
+PROMPT_TOO_LONG_TOKEN = "capability_rejected: prompt_too_long"
 _CONTEXT_CODES = frozenset({"context_length_exceeded", "context_window_exceeded", "max_context_length_exceeded"})
 _POLICY_REFUSAL_FEATURES = frozenset({"refusal", "content_filter"})
 _RECOGNIZED_CODES = frozenset(
@@ -93,6 +94,10 @@ class GatewayFailure:
             "message": self.message,
             "code": self.code,
         }
+        if target == "messages" and self.kind == "context_window" and PROMPT_TOO_LONG_TOKEN not in self.message:
+            # Claude Code compacts the conversation and continues only when it
+            # recognizes the failure; this token is its documented contract.
+            detail["message"] = f"{PROMPT_TOO_LONG_TOKEN} {self.message}"
         if self.phase is not None:
             detail["phase"] = self.phase
         if self.feature is not None:
@@ -103,9 +108,8 @@ class GatewayFailure:
 
     def stream_payload(self, target: str, *, sequence_number: int = 0) -> dict[str, object]:
         if target == "responses":
-            # ``param`` names a request parameter in the Responses contract. The
-            # gateway path is an HTTP route, so it is reported separately and
-            # never presented as if a request field were invalid.
+            # In the Responses API ``param`` names a field of the request. The gateway path is an
+            # HTTP route, so it is reported separately.
             event: dict[str, object] = {
                 "type": "error",
                 "code": self.code,
@@ -161,8 +165,8 @@ def gateway_failure(
     valid_path = (
         path if isinstance(path, str) and 1 <= len(path) <= 128 and all(32 <= ord(c) < 127 for c in path) else None
     )
-    # Known secrets are removed before bounding the message, including when a
-    # provider embeds credentials in an otherwise valid JSON error response.
+    # Known secrets are removed before the message is shortened, also when a provider repeats a
+    # credential in its error.
     for secret in sorted((value for value in secrets if value), key=len, reverse=True):
         message = message.replace(secret, "[REDACTED]")
     message = "".join(char for char in message if ord(char) >= 32 or char in "\n\t")[:2000]

@@ -72,7 +72,7 @@ class SetupLaunchFixture:
 
         with ExitStack() as stack:
             stack.enter_context(patch.dict("os.environ", {"PROTOVERTA_SETUP_FIXTURE_ROOT": str(self.root)}))
-            stack.enter_context(patch.object(self.launcher.shutil, "which", return_value=sys.executable))
+            stack.enter_context(patch.object(self.launcher, "find_program", return_value=sys.executable))
             stack.enter_context(
                 patch.object(self.launcher, "command_prefix", return_value=[sys.executable, str(self.child)])
             )

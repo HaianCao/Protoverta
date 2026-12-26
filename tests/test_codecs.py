@@ -3,8 +3,8 @@
 import pytest
 
 from protoverta.core import CODECS, Protocol
+from protoverta.gateway_handler import _classify_stream_failure
 from protoverta.resources import DeadlineExceeded, StreamLimitError
-from protoverta.server import _classify_stream_failure
 from protoverta.streaming import StreamError, UnsupportedReasoningError, UnsupportedStreamFeatureError
 
 
@@ -16,7 +16,8 @@ def test_every_protocol_has_one_codec_with_its_own_functions():
             assert protocol.value.split("_")[0] in getattr(codec, name).__name__
     # Only Messages lacks logprobs, custom tools and unsigned reasoning.
     assert {p for p, c in CODECS.items() if not c.result_logprobs} == {Protocol.MESSAGES}
-    assert {p for p, c in CODECS.items() if c.text_after_tool_call} == {Protocol.MESSAGES}
+    # Chat stores text beside its calls instead of in order.
+    assert {p for p, c in CODECS.items() if not c.text_after_tool_call} == {Protocol.CHAT}
 
 
 @pytest.mark.parametrize(

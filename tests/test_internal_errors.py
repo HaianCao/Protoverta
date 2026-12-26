@@ -86,3 +86,16 @@ def test_malformed_request_target_is_rejected(target):
         head, _ = exchange(address, post(target, b"{}"))
     status = head.split("\r\n", 1)[0]
     assert " 400 " in status + " " or " 404 " in status + " "
+
+
+def test_no_second_answer_follows_one_that_has_started():
+    from types import SimpleNamespace
+
+    from protoverta.gateway_handler import GatewayHandler
+
+    handler = GatewayHandler.__new__(GatewayHandler)
+    handler.session = SimpleNamespace(config=None)
+    handler._trace = SimpleNamespace()
+    handler._response_started = True
+    handler._error(504, "too slow")
+    assert handler.close_connection is True and handler._trace.outcome == "client_disconnected"

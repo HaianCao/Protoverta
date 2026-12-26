@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+from .cli_requests import portable_effort
 from .core import ConversionError, Protocol
 from .formats import decode_output_format
 
@@ -33,61 +34,116 @@ def _blank_assistant_message(item: dict[str, Any]) -> bool:
     )
 
 
-def prepare_claude_request(body: dict[str, Any]) -> dict[str, Any]:
-    """Opt-in text/function policy, never a silent thinking/feature downgrade.
+def _opaque_reasoning(item: Any, public_reasoning: bool) -> bool:
+    """Reasoning state only its own provider can read, such as encrypted content."""
+    if not isinstance(item, dict) or item.get("type") != "reasoning":
+        return False
+    return not public_reasoning or item.get("encrypted_content") is not None or item.get("summary") not in (None, [])
 
-    Cache hints and client telemetry are deliberately not forwarded across
-    providers. Structural tool-result errors become explicitly labelled text.
-    The launcher must disable thinking and experimental features before sending.
+
+_CALLS = frozenset({"function_call", "custom_tool_call"})
+_RESULTS = frozenset({"function_call_output", "custom_tool_call_output"})
+
+
+def _labelled(content: Any, label: str = "") -> list[Any]:
+    """Text blocks between ``<system-reminder>`` tags, the form Claude Code itself falls back to."""
+    blocks = [{"type": "input_text", "text": content}] if isinstance(content, str) else list(content)
+    opening = f"<system-reminder>\n{label}:" if label else "<system-reminder>"
+    return [{"type": "input_text", "text": opening}, *blocks, {"type": "input_text", "text": "</system-reminder>"}]
+
+
+def _reminder(item: dict[str, Any]) -> dict[str, Any]:
+    """Later instructions as labelled user text."""
+    content = item.get("content")
+    if not isinstance(content, str | list):
+        return {**item, "role": "user"}  # The strict decoder reports the invalid content.
+    return {**item, "role": "user", "content": _labelled(content)}
+
+
+def _portable_history(entries: list[Any]) -> list[Any]:
+    """Codex history items in an order and shape the other protocols accept.
+
+    Codex adds notes of its own, such as the current goal, as a tool output that
+    answers no call; they become labelled user text. A message that arrived
+    while tool calls were running follows their results, because Chat and
+    Messages require the results right after the calls.
     """
-    result = copy.deepcopy(body)
-    if "metadata" in result:
-        if not isinstance(result["metadata"], dict):
-            raise ConversionError("Claude metadata must be an object")
-        result.pop("metadata")
-    if "thinking" in result and result.pop("thinking") != {"type": "disabled"}:
-        raise ConversionError("Claude cross-protocol gateway requires thinking disabled")
+    answered = {item.get("call_id") for item in entries if isinstance(item, dict) and item.get("type") in _RESULTS} - {
+        None
+    }
+    history: list[Any] = []
+    waiting: list[Any] = []
+    open_calls: set[Any] = set()
+    for item in entries:
+        if isinstance(item, dict):
+            kind = item.get("type", "message")
+            output = item.get("output")
+            if (
+                kind == "function_call_output"
+                and item.get("call_id") is None
+                and isinstance(item.get("name"), str)
+                and isinstance(output, str | list)
+            ):
+                label = ".".join(part for part in (item.get("namespace"), item["name"]) if isinstance(part, str))
+                item = {"type": "message", "role": "user", "content": _labelled(output, label)}
+                kind = "message"
+            if kind in _CALLS and item.get("call_id") in answered:
+                open_calls.add(item["call_id"])
+            elif kind in _RESULTS:
+                open_calls.discard(item.get("call_id"))
+            elif kind == "message" and item.get("role") != "assistant" and open_calls:
+                waiting.append(item)
+                continue
+        history.append(item)
+        if not open_calls:
+            history += waiting
+            waiting = []
+    return history + waiting
 
-    def strip_cache(value: Any) -> None:
-        if not isinstance(value, dict) or "cache_control" not in value:
-            return
-        hint = value.pop("cache_control")
-        if (
-            not isinstance(hint, dict)
-            or hint.get("type") != "ephemeral"
-            or set(hint) - {"type", "ttl"}
-            or hint.get("ttl", "5m") not in ("5m", "1h")
-        ):
-            raise ConversionError("unsupported Claude cache hint")
 
-    def content(blocks: Any) -> None:
-        if not isinstance(blocks, list):
-            return
-        for block in blocks:
-            strip_cache(block)
-            if isinstance(block, dict) and block.get("type") == "tool_result":
-                content(block.get("content"))
-                if block.get("is_error") is True:
-                    value = block.get("content", "")
-                    prefix = "[Tool execution error]\n"
-                    if isinstance(value, str):
-                        block["content"] = prefix + value
-                    elif isinstance(value, list):
-                        block["content"] = [{"type": "text", "text": prefix}, *value]
-                    block.pop("is_error")
+def _place_instructions(entries: list[Any], mid_system: bool) -> list[Any]:
+    """Keep every instruction usable in a Messages conversation.
 
-    content(result.get("system"))
-    for message in result.get("messages", []) if isinstance(result.get("messages"), list) else []:
-        strip_cache(message)
-        if isinstance(message, dict):
-            content(message.get("content"))
-    for tool in result.get("tools", []) if isinstance(result.get("tools"), list) else []:
-        strip_cache(tool)
-        if isinstance(tool, dict):
-            for key in ("strict", "defer_loading"):
-                if tool.get(key) is False:
-                    tool.pop(key)
-    return result
+    Messages holds system text only before the first turn. Codex adds developer
+    text later as well (after compacting, or when the model or permissions
+    change) and repeats it in every following request, so refusing it would end
+    the session. Such text stays where it is as labelled user text. Models listed
+    as accepting mid-conversation system text get that role where it is allowed.
+    """
+
+    def instruction(item: Any) -> bool:
+        return isinstance(item, dict) and item.get("role") in ("system", "developer")
+
+    placed: list[Any] = []
+    started = False
+    for index, item in enumerate(entries):
+        if not instruction(item):
+            started = started or isinstance(item, dict)
+            placed.append(item)
+            continue
+        before = next((entry for entry in reversed(entries[:index]) if not instruction(entry)), None)
+        after = next((entry for entry in entries[index + 1 :] if not instruction(entry)), None)
+        allowed = (
+            mid_system
+            and isinstance(before, dict)
+            and (before.get("role") == "user" or before.get("type") in _RESULTS)
+            and (
+                after is None
+                or isinstance(after, dict)
+                and (after.get("role") == "assistant" or after.get("type") in _CALLS)
+            )
+        )
+        placed.append({**item, "role": "system"} if allowed or not started else _reminder(item))
+    return placed
+
+
+def _drop_image_detail(entries: list[Any]) -> None:
+    """Remove the resolution hint Codex adds to every picture; Messages has none."""
+    for item in entries:
+        for blocks in (item.get("content"), item.get("output")) if isinstance(item, dict) else ():
+            for block in blocks if isinstance(blocks, list) else ():
+                if isinstance(block, dict) and block.get("type") == "input_image":
+                    block.pop("detail", None)
 
 
 def prepare_codex_request(
@@ -96,6 +152,7 @@ def prepare_codex_request(
     *,
     default_max_output_tokens: int | None = None,
     messages_mid_system: bool = False,
+    public_reasoning: bool = False,
 ) -> dict[str, Any]:
     """Adapt Codex's stateless text/function subset under an opt-in policy.
 
@@ -105,11 +162,13 @@ def prepare_codex_request(
     remain errors in the strict converter.
     """
     result = copy.deepcopy(body)
+    if isinstance(result.get("input"), list):
+        kept = [item for item in result["input"] if not _opaque_reasoning(item, public_reasoning)]
+        result["input"] = _portable_history(kept)
     if target == Protocol.CHAT and isinstance(result.get("input"), list):
-        # Codex may replay a whitespace-only assistant placeholder between a
-        # function call and its result. Chat cannot represent this ordering.
-        # This explicit client profile omits only those validated placeholders;
-        # meaningful text, annotations and unknown features still fail strictly.
+        # Codex may repeat an assistant message of only whitespace between a call and its result, an
+        # order Chat cannot hold. Only such messages are left out here; text, annotations and
+        # unknown features are checked as usual.
         inputs: list[Any] = []
         after_call = False
         for item in result["input"]:
@@ -144,6 +203,8 @@ def prepare_codex_request(
         if reasoning.get("summary") not in (None, "none"):
             raise ConversionError("Codex gateway requires model_reasoning_summary='none'")
         reasoning.pop("summary", None)
+        if "effort" in reasoning:
+            reasoning["effort"] = portable_effort(reasoning["effort"]) or reasoning["effort"]
         if not reasoning:
             result.pop("reasoning")
     if result.get("text") == {"format": {"type": "text"}}:
@@ -163,18 +224,8 @@ def prepare_codex_request(
             entries = [{"role": "user", "content": entries}]
             result["input"] = entries
         if isinstance(entries, list):
+            _drop_image_detail(entries)
             if "instructions" in result:
                 entries.insert(0, {"role": "system", "content": result.pop("instructions")})
-            conversation_started = False
-            for item in entries:
-                if not isinstance(item, dict):
-                    continue  # The strict decoder reports invalid items.
-                if item.get("role") in ("system", "developer"):
-                    if conversation_started and not messages_mid_system:
-                        raise ConversionError(
-                            "Codex gateway cannot relocate mid-conversation instructions into Messages system text; start a fresh session or use a Chat/Responses provider"
-                        )
-                    item["role"] = "system"
-                else:
-                    conversation_started = True
+            result["input"] = _place_instructions(entries, messages_mid_system)
     return result

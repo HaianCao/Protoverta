@@ -35,6 +35,13 @@ class DeadlineExceeded(TimeoutError):
         )
 
 
+class NoAnswer(TimeoutError):
+    """The provider took the request and then sent nothing at all."""
+
+    def __init__(self) -> None:
+        super().__init__("The provider accepted the request but sent nothing.")
+
+
 class ClientDisconnected(ConnectionAbortedError):
     pass
 
@@ -77,9 +84,8 @@ class DeadlineInput(io.RawIOBase):
         header_limit = self._header_limit()
         if header_limit is not None and header_limit < limit:
             limit = header_limit
-        # Do not enter an uninterruptible makefile recv while the peer is
-        # silent. Windows can retain that read after shutdown with I/O refs.
-        # Poll cancellation without resetting the original per-read timeout.
+        # A read from a silent client cannot be interrupted, and on Windows it may outlive a
+        # shutdown. Polling first keeps the request cancellable without restarting the read timeout.
         read_end = self.budget.clock() + limit
         while True:
             remaining = min(self.budget.remaining(), read_end - self.budget.clock())
@@ -129,6 +135,7 @@ class RequestBudget:
         self.clock = clock or time.monotonic
         self.io_timeout, self.total_timeout, self.progress_timeout = io_timeout, total_timeout, progress_timeout
         self.started = self.last_progress = self.clock()
+        self._first_byte_by: float | None = None
         self._cancelled = threading.Event()
         self._sockets: list[socket.socket] = []
         self._lock = threading.Lock()
@@ -157,6 +164,16 @@ class RequestBudget:
             raise ClientDisconnected("Local HTTP client disconnected.")
         self.remaining()
 
+    def begin_attempt(self, patience: float | None) -> None:
+        """Time a new attempt; ``patience`` is how long it may send nothing at all."""
+        now = self.clock()
+        self.last_progress = now
+        self._first_byte_by = None if patience is None else now + patience
+
+    def heard(self) -> None:
+        """The provider answers, however slowly; only the usual limits apply now."""
+        self._first_byte_by = None
+
     def remaining(self) -> float:
         if self._cancelled.is_set():
             raise ClientDisconnected("Local HTTP client disconnected.")
@@ -167,7 +184,12 @@ class RequestBudget:
             raise DeadlineExceeded("request_deadline")
         if progress <= 0:
             raise DeadlineExceeded("progress_timeout")
-        return min(self.io_timeout, total, progress)
+        if self._first_byte_by is None:
+            return min(self.io_timeout, total, progress)
+        silence = self._first_byte_by - now
+        if silence <= 0:
+            raise NoAnswer()
+        return min(self.io_timeout, total, progress, silence)
 
     def progress(self) -> None:
         self.remaining()
@@ -177,11 +199,13 @@ class RequestBudget:
         """Classify an OS-rounded timeout using the bound that armed the read."""
         self.remaining()
         if limit < self.io_timeout:
-            # Windows socket timers can fire slightly before monotonic reaches
-            # the exact boundary. Do not turn a deadline into a retryable I/O
-            # timeout (or retry a buffered reader already marked timed out).
+            # On Windows a socket timer can fire just before the monotonic clock reaches the
+            # deadline. It still counts as the deadline, not as an I/O timeout that could be
+            # retried.
             total_end = self.started + self.total_timeout
             progress_end = self.last_progress + self.progress_timeout
+            if self._first_byte_by is not None and self._first_byte_by <= min(total_end, progress_end):
+                raise NoAnswer()
             raise DeadlineExceeded("request_deadline" if total_end <= progress_end else "progress_timeout")
 
     def read(self, response: Any, size: int, *, streaming: bool = False) -> bytes:
@@ -196,8 +220,8 @@ class RequestBudget:
             self.on_timeout(timeout)
             raise
         except OSError:
-            # Cancellation can wake a registered Windows socket with an OS
-            # error rather than EOF. Preserve its local cancellation scope.
+            # On Windows cancelling can wake a socket with an OS error instead of EOF. It still
+            # counts as cancelled.
             self.remaining()
             raise
         self.remaining()

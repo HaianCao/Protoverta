@@ -68,7 +68,7 @@ class RequestTrace:
     def __init__(
         self, protocol: WireProtocol, upstream: WireProtocol, *, clock: Callable[[], float] = time.monotonic
     ) -> None:
-        # Never trust/echo client or upstream IDs as the local correlation ID.
+        # IDs from the client or the provider are not used as the local correlation ID.
         self.request_id = secrets.token_hex(16)
         self.protocol = protocol
         self.upstream_protocol = upstream
@@ -160,8 +160,7 @@ class RequestTrace:
             try:
                 observer(self.snapshot())
             except Exception:  # noqa: BLE001 -- untrusted optional sink must not alter a response
-                # Diagnostics are non-authoritative: no exception text, retries,
-                # response changes or success replacement if a sink fails.
+                # A sink that fails must not change the response, and its error text is not logged.
                 return
 
 

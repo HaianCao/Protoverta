@@ -8,7 +8,7 @@ from datetime import UTC
 from typing import Any
 from urllib.parse import parse_qsl
 
-from .capabilities import _prefix
+from .capabilities import provider_prefix
 from .core import Protocol
 from .json_wire import encode_json
 
@@ -84,7 +84,7 @@ class SnapshotModel:
                     retires_at=None,
                 )
             return result
-        # No invented created/owned_by/context/effort metadata.
+        # Dates, owners, context sizes and effort levels are not known, so they are not reported.
         return {"id": self.id, "object": "model", "display_name": self.display_name, "capability_status": "unknown"}
 
 
@@ -95,7 +95,7 @@ class ModelSnapshot:
     models: tuple[SnapshotModel, ...] = field(repr=False)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "upstream_base_url", _prefix(self.upstream_base_url))
+        object.__setattr__(self, "upstream_base_url", provider_prefix(self.upstream_base_url))
         object.__setattr__(self, "upstream_protocol", Protocol(self.upstream_protocol))
         if (
             not isinstance(self.models, tuple)
@@ -109,14 +109,14 @@ class ModelSnapshot:
             raise ValueError("snapshot exceeds 2 MiB")
 
     def matches(self, base_url: str, protocol: Protocol | str) -> bool:
-        return self.upstream_base_url == _prefix(base_url) and self.upstream_protocol == Protocol(protocol)
+        return self.upstream_base_url == provider_prefix(base_url) and self.upstream_protocol == Protocol(protocol)
 
     @classmethod
     def from_ids(cls, base_url: str, protocol: Protocol | str, identifiers: tuple[str, ...]) -> ModelSnapshot:
         """Explicit session IDs only; absent display names remain exact IDs."""
         if not isinstance(identifiers, tuple) or len(identifiers) > MAX_MODELS:
             raise ValueError("snapshot IDs must be a bounded tuple")
-        # Validate before deduplication so malformed/unhashable input fails safely.
+        # Entries are checked first, because an unhashable one would break the deduplication.
         entries = tuple(SnapshotModel(value, value) for value in identifiers)
         seen: set[str] = set()
         unique: list[SnapshotModel] = []

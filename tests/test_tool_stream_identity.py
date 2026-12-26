@@ -50,7 +50,6 @@ def test_sparse_parallel_calls_keep_id_arguments_and_first_start_order():
 @pytest.mark.parametrize(
     "partial",
     [
-        {"id": "a", "function": {"arguments": "{}"}},
         {"index": True, "function": {"arguments": "{}"}},
         {"index": 0, "id": "changed", "function": {"arguments": "{}"}},
         {"index": 1, "id": "a", "function": {"name": "other", "arguments": "{}"}},

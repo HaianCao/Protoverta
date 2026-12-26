@@ -17,13 +17,16 @@ SHARED_MODULES = (
     "connection_probe.py",
     "gateway_options.py",
     "http_deadline.py",
+    "key_file.py",
     "provider_url.py",
     "retry_log.py",
     "retry_relay.py",
     "settings_store.py",
     "toml_text.py",
+    "updates.py",
     "web_http.py",
     "web_security.py",
+    "web_template.html",
 )
 PACKAGES = {"codex": "codexapter", "claude": "claudapter"}
 # Each launcher raises its own error type from otherwise identical code.

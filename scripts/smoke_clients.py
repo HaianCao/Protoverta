@@ -137,6 +137,9 @@ def run_smoke(
                     (value for value in available if value and "fixture_lookup" in value), "missing-mcp-fixture"
                 )
             if name not in available:
+                # Newer Codex releases group the goal tools in a namespace.
+                name = next((value for value in available if value and value.endswith("__" + name)), name)
+            if name not in available:
                 raise RuntimeError(f"Smoke tool {name} is absent from the client request")
             arguments = (
                 "{}" if client == "codex" or mcp_fixture else json.dumps({"file_path": str(task_root / "fixture.txt")})
@@ -247,16 +250,16 @@ def run_smoke(
         with (
             fixture_server(open_upstream) as upstream_origin,
             patch(
-                "protoverta.server.convert_request",
+                "protoverta.gateway_request.convert_request",
                 side_effect=inspect_conversion,
             ),
         ):
-            reasoning_policy, public_reasoning = upstream_reasoning, False
+            reasoning_policy, public_reasoning, reasoning_output = upstream_reasoning, False, "reject"
             if reasoning_policy == "auto":
-                from protoverta.automatic_reasoning import automatic_reasoning
+                from protoverta.automatic_reasoning import automatic_route_reasoning
 
-                reasoning_policy, public_reasoning = automatic_reasoning(
-                    "responses" if client == "codex" else "messages", upstream, upstream_origin + "/v1"
+                reasoning_policy, public_reasoning, reasoning_output = automatic_route_reasoning(
+                    "responses" if client == "codex" else "messages", upstream.value
                 )
             config = GatewayConfig(
                 upstream,
@@ -264,9 +267,11 @@ def run_smoke(
                 "fake-upstream-key",
                 "smoke-local-token",
                 client_profile="codex" if client == "codex" else "claude",
+                namespace_tools="flatten" if client == "codex" and upstream != Protocol.RESPONSES else "reject",
                 default_max_output_tokens=4096,
                 upstream_reasoning=reasoning_policy,
                 public_reasoning=public_reasoning,
+                reasoning_output=reasoning_output,
                 messages_usage_policy="deferred" if client == "claude" and upstream != Protocol.MESSAGES else "strict",
             )
             with gateway_session(config) as origin:

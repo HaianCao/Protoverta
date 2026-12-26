@@ -5,6 +5,95 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 0.3.0 were previews (`0.3.0aN`). The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - 2026-12-26
+
+Long conversations keep working on providers that support only part of an API, and the
+user sees why a request waits or fails.
+
+### Added
+- `GatewayConfig.cli_notices` (off by default): Claude Code and Codex show each wait
+  before a retry with its reason and length, and final failures say in plain words
+  what happened and what to do.
+- `GatewayConfig.adapt_requests` (off by default): a request the provider refuses
+  as invalid is sent again without its optional parts, and the gateway learns per
+  model which of them to leave out. `protoverta.adaptation.RequestAdapter` offers
+  the same to other HTTP clients.
+- `convert_request(..., arrange_history=True)` and
+  `convert_response(..., messages_usage_policy="deferred")` give library users the
+  policies of the client profiles.
+- PDFs in tool results are converted between Messages and Responses, up to 32 MiB.
+
+### Changed
+- `protoverta.server` is split into `gateway_config`, `gateway_request` and
+  `gateway_handler`, and still exports its public names. `protoverta.retry.RetryRun`
+  is the retry loop the launchers use.
+- The client profiles send effort `xhigh` and `max` as `high`, and `minimal` as
+  `low`. They leave out hints without a counterpart.
+- Responses output keeps text that follows a tool call, in order.
+- Requests to providers carry the name `Protoverta/<version>`. Firewalls of several
+  providers block Python's default name, which looked like a rejected key.
+- The documentation is shorter and grouped by topic.
+- Large requests take less time and memory while the gateway adapts them.
+
+### Removed
+- `automatic_reasoning.automatic_reasoning`. Use `automatic_route_reasoning`, which
+  the launchers use.
+
+### Fixed
+
+**Conversations with a client profile**
+
+- One item the target cannot read no longer blocks the rest of the conversation:
+  pictures and PDFs, broken, interrupted or repeated tool calls, a remark between a
+  call and its result, citations, web search results, thinking of another model,
+  and later instructions from Codex.
+- Tool results are sent in the order of their calls. Many models mixed up parallel
+  results without any error.
+- A tool call written as text becomes a real call, `<think>` sections become
+  reasoning, an empty answer is asked for again, and a call to an unknown tool
+  reaches the client, whose reply then names the available tools.
+- Grouped Codex tools have readable names such as `goals__get_goal`.
+- Unknown events and fields, missing or repeated call IDs, invalid tool input and a
+  JSON body instead of a stream no longer end an answer. The JSON body is also read
+  when both sides use the same protocol, and the request is not sent again for it.
+
+**Provider deviations on all translated routes**
+
+- Null or empty tool fields, missing tool indexes, a contradicting `finish_reason`,
+  cumulative or missing usage, Azure's opening chunk and a missing `[DONE]` are
+  accepted.
+- Streams with a byte order mark, empty events, an emoji split in two or very large
+  events are read.
+- A tool call cut short by the output limit is reported with that reason.
+
+**Errors, retries and limits**
+
+- A conversation that is too long is reported in the form each client acts on, so
+  Claude Code and Codex compact it. If only the output limit is too high, it is
+  lowered.
+- A provider that fails on every request with a picture no longer blocks the rest of
+  the conversation: the pictures are left out for ten minutes.
+- Used-up allowances, removed models and content screening are reported at once.
+  An unknown error that repeats word for word is retried twice instead of ten times.
+- Retries follow the waiting time a provider names, and a very long one is no longer
+  passed on to the client.
+- A provider that takes a streaming request and never answers is asked once more.
+- Errors of a router include the provider's own reason, also in RFC 9457 and FastAPI
+  form.
+- Changed shared limits apply once the old ones are unused, and a waiting retry no
+  longer holds a slot.
+- A client that stops reading no longer gets a second HTTP response in the same
+  answer.
+- Requests refused before their body was read reach Windows clients as an error, not
+  as a broken connection.
+- A tool call written as text with a missing closing tag could stall the gateway for
+  minutes.
+
+**Model lists**
+
+- Lists without the `data` wrapper, with repeated models or with an unused `has_more`
+  are read when `invalid_entries` is `"skip"`.
+
 ## [0.4.0] - 2026-11-11
 
 Internal restructuring with one user-visible addition (catalog skip mode).
@@ -126,6 +215,7 @@ fixed in 0.3.0a10); the tag was removed.
 Earlier previews (0.3.0a5 and 0.3.0a6) are described in their
 [GitHub releases](https://github.com/HaianCao/Protoverta/releases).
 
+[0.5.0]: https://github.com/HaianCao/Protoverta/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/HaianCao/Protoverta/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/HaianCao/Protoverta/compare/v0.3.0a11...v0.3.0
 [0.3.0a11]: https://github.com/HaianCao/Protoverta/releases/tag/v0.3.0a11

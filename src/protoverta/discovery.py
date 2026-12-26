@@ -14,9 +14,13 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .capabilities import _prefix
+from . import __version__
+from .capabilities import provider_prefix
 from .resources import RequestBudget, attach_budget, positive_number
 from .transport import DeadlineHTTPHandler, DeadlineHTTPSHandler
+
+# Some providers' firewalls block Python's default name.
+USER_AGENT = f"Protoverta/{__version__}"
 
 
 class CatalogError(ValueError):
@@ -124,7 +128,7 @@ class CatalogPolicy:
             or set(body) != required
             or type(body["schema_version"]) is not int
             or body["schema_version"] != 1
-            or _prefix(body["base_url"]) != _prefix(base_url)
+            or provider_prefix(body["base_url"]) != provider_prefix(base_url)
         ):
             raise CatalogError("catalog policy must match the exact API prefix")
         from datetime import date
@@ -225,7 +229,8 @@ def parse_page(
     """Validate one catalog page against ``policy``; return its models and the next-page cursor (or ``None``).
 
     With ``policy.invalid_entries == "skip"``, ``counts`` (a dict, if given)
-    accumulates the number of ``skipped`` entries and ``dropped_fields``.
+    accumulates the number of ``skipped`` entries and ``dropped_fields``. A body
+    that is itself the list is read as well.
     """
     skip = policy.invalid_entries == "skip"
     counts = {} if counts is None else counts
@@ -237,7 +242,8 @@ def parse_page(
             raise CatalogError(message)
         counts["dropped_fields"] += 1
 
-    data = _field(body, policy.collection_field) if policy.collection_field else body
+    bare = policy.collection_field is None or (skip and isinstance(body, list))
+    data = body if bare else _field(body, policy.collection_field)
     if not isinstance(data, list):
         raise CatalogError("model catalog must contain a data array")
     result = []
@@ -271,6 +277,8 @@ def parse_page(
             modalities = []
         result.append(ModelInfo(identifier, name, numbers[0], numbers[1], tuple(dict.fromkeys(modalities))))
     has_more = body.get("has_more", False) if isinstance(body, dict) else False
+    if skip and policy.pagination == "none":
+        has_more = False
     if type(has_more) is not bool:
         raise CatalogError("catalog has_more must be boolean")
     if has_more and policy.pagination not in ("after_id", "numbered"):
@@ -315,7 +323,7 @@ def fetch_catalog(
     policy = policy or CatalogPolicy()
     if not isinstance(policy, CatalogPolicy):
         raise TypeError("expected CatalogPolicy")
-    base = _prefix(base_url)
+    base = provider_prefix(base_url)
     budget = RequestBudget(min(10.0, policy.timeout), policy.timeout, policy.timeout)
     opener = upstream_open or build_opener(_NoRedirect(), DeadlineHTTPHandler(), DeadlineHTTPSHandler()).open
     models: dict[str, ModelInfo] = {}
@@ -334,7 +342,7 @@ def fetch_catalog(
             if cursor is not None and policy.pagination == "after_id":
                 query["after_id"] = cursor
             url = base + policy.path + ("?" + urlencode(query) if query else "")
-            request = Request(url, headers=dict(headers), method="GET")
+            request = Request(url, headers={"User-Agent": USER_AGENT, **headers}, method="GET")
             attach_budget(request, budget)
             with opener(request, timeout=budget.remaining()) as response:
                 raw = bytearray()
@@ -368,9 +376,8 @@ def fetch_catalog(
             budget.remaining()
             for item in entries:
                 budget.remaining()
-                if item.id in models and models[item.id] != item:
+                if models.setdefault(item.id, item) != item and policy.invalid_entries == "reject":
                     raise CatalogError("conflicting model metadata across catalog pages")
-                models[item.id] = item
                 if len(models) > policy.max_models:
                     raise CatalogError("catalog exceeds model count limit")
             if cursor is None:

@@ -3,17 +3,15 @@
 import copy
 import io
 import json
-from urllib.error import HTTPError
 
 import pytest
 from test_effective_tool_policy import reply
 from test_json_wire_boundaries import request
 from test_response_snapshot_consistency import listener, snapshots
 
-from protoverta import ConversionError, StreamTranscoder, convert_response
+from protoverta import StreamTranscoder, convert_response
 from protoverta.server import GatewayConfig
 from protoverta.sse import SSEParser, encode_sse
-from protoverta.streaming import StreamError
 
 TIERS = ("auto", "default", "flex", "scale", "priority", "fast")
 
@@ -61,11 +59,10 @@ def test_missing_tier_is_never_filled_from_request_context_or_protocol(source, t
 
 @pytest.mark.parametrize("source", ["chat", "responses"])
 @pytest.mark.parametrize("tier", [True, 4, "", {}, "private-vendor-value", "ultrafast"])
-def test_invalid_or_nonportable_reported_tiers_fail_with_static_errors(source, tier):
+def test_nonportable_reported_tiers_are_not_reported_and_keep_the_answer(source, tier):
     body = result(source)
     body["service_tier"] = tier
-    with pytest.raises(ConversionError, match="upstream service_tier is not supported"):
-        convert_response(body, source, "responses" if source == "chat" else "chat")
+    assert "service_tier" not in convert_response(body, source, "responses" if source == "chat" else "chat")
 
 
 @pytest.mark.parametrize("tier", TIERS)
@@ -87,7 +84,7 @@ def test_stream_terminal_tier_is_retained_without_claiming_it_at_creation(source
         assert chunks[-1]["service_tier"] == tier
 
 
-def test_chat_tier_conflict_is_rejected_before_success():
+def test_last_chat_tier_report_wins():
     events = SSEParser().feed(wire("chat", "default", early=True))
     raw = []
     for index, event in enumerate(events):
@@ -98,8 +95,8 @@ def test_chat_tier_conflict_is_rejected_before_success():
             raw.append(encode_sse(event.event, json.dumps(body)))
         else:
             raw.append(encode_sse(event.event, event.data))
-    with pytest.raises(StreamError, match="service_tier changed"):
-        StreamTranscoder("chat", "responses").feed(b"".join(raw))
+    pipe = StreamTranscoder("chat", "responses")
+    assert snapshots(pipe.feed(b"".join(raw)) + pipe.finish())[-1]["service_tier"] == "priority"
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -124,16 +121,19 @@ def test_gateway_reports_actual_tier_but_does_not_add_request_tier(stream):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_gateway_rejects_invalid_tier_without_leaking_value_or_completing(stream):
+def test_gateway_keeps_the_answer_and_omits_an_unknown_tier(stream):
     secret = "synthetic-untrusted-value"
     cfg = GatewayConfig("chat", "https://example.invalid/v1", "synthetic", "local")
     raw = wire("chat", secret) if stream else json.dumps(result("chat", secret)).encode()
-    with listener(cfg, lambda *a, **k: io.BytesIO(raw)) as url:
-        with pytest.raises(HTTPError) as caught:
-            request(url, "responses", json.dumps({"model": "m", "input": "synthetic", "stream": stream}).encode())
-        assert caught.value.code == 502
-        assert secret.encode() not in caught.value.read()
-        caught.value.close()
+    with (
+        listener(cfg, lambda *a, **k: io.BytesIO(raw)) as url,
+        request(
+            url, "responses", json.dumps({"model": "m", "input": "synthetic", "stream": stream}).encode()
+        ) as response,
+    ):
+        body = response.read()
+    assert secret.encode() not in body
+    assert "service_tier" not in (snapshots(body)[-1] if stream else json.loads(body))
 
 
 @pytest.mark.parametrize("source", ["chat", "responses"])

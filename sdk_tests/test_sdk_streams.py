@@ -11,8 +11,7 @@ import openai
 import pytest
 from wire_cases import CALLS, MODEL, TEXT, event, fragments, source_wire
 
-from protoverta import convert_request
-from protoverta import server as gateway
+from protoverta import convert_request, gateway_handler
 from protoverta.server import GatewayConfig, make_handler
 from protoverta.sse import SSEParser, encode_sse
 
@@ -314,7 +313,7 @@ def consume(client, target):
 @pytest.mark.parametrize(("source", "target"), SDK_SCHEMA_ROUTES)
 def test_official_sdk_accepts_post_payload_keepalives_before_verified_eof(monkeypatch, source, target):
     original_read = Fragmented.read1
-    original_writer = gateway.StreamHeartbeatWriter
+    original_writer = gateway_handler.StreamHeartbeatWriter
     keepalives = []
     keepalive_sent = threading.Event()
 
@@ -338,8 +337,8 @@ def test_official_sdk_accepts_post_payload_keepalives_before_verified_eof(monkey
         return original_writer(record, *args, **kwargs)
 
     monkeypatch.setattr(Fragmented, "read1", delayed_eof)
-    monkeypatch.setattr(gateway, "StreamHeartbeatWriter", writer)
-    monkeypatch.setattr(gateway, "STREAM_HEARTBEAT_INTERVAL", 0.02)
+    monkeypatch.setattr(gateway_handler, "StreamHeartbeatWriter", writer)
+    monkeypatch.setattr(gateway_handler, "STREAM_HEARTBEAT_INTERVAL", 0.02)
     with listener(source) as (origin, calls), client_for(target, origin) as client:
         result = consume(client, target)
     assert keepalives

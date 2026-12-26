@@ -13,15 +13,16 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from os import PathLike
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, TextIO, get_args
 
-from .observability import RequestObservation
+from .observability import Outcome, RequestObservation
 
 _NAME = re.compile(r"session-[a-f0-9]{32}\.jsonl\Z")
 _FIELDS = set(RequestObservation.__dataclass_fields__)
 _OPTIONAL = {"first_payload_ms", "input_tokens", "output_tokens", "cached_input_tokens", "cache_creation_input_tokens"}
 _DIGESTS = {"requested_model_digest", "effective_model_digest", "agent_digest", "chain_digest"}
 _TRACE_META = {"phase", "feature"}
+_OUTCOMES = get_args(Outcome)
 _PHASES = {"request", "preflight", "admission", "upstream", "response", "stream"}
 _FEATURES = {
     "refusal",
@@ -37,8 +38,8 @@ _FEATURES = {
 
 
 def _journals(root: Path) -> tuple[list[Path], bool]:
-    # Inspect at most 512 directory entries, including unrelated filenames.
-    # A crowded directory yields a bounded sample, never a global newest claim.
+    # At most 512 directory entries are read, unrelated files included. A crowded folder gives a
+    # sample, not certainly the newest session.
     paths: list[tuple[float, Path]] = []
     limited = False
     with os.scandir(root) as entries:
@@ -102,15 +103,15 @@ class _JournalSink:
             self.stream.write(json.dumps({"kind": "protoverta-summary", "dropped_records": dropped}) + "\n")
             self.stream.flush()
         except (OSError, ValueError):
-            pass  # Optional diagnostics cannot change request success/failure.
+            pass  # Diagnostics must not change the outcome of a request.
         finally:
             self.stream.close()
 
     def close(self) -> None:
         with self.lock:
             self.stopping.set()
-        # Never close a stream from under a blocked writer. It remains daemon-
-        # owned and closes when the filesystem call returns; no durable guarantee.
+        # The stream is not closed while a writer may be blocked in it. The daemon thread closes it
+        # when the file system returns; nothing is guaranteed to reach the disk.
         self.thread.join(timeout=0.25)
 
 
@@ -118,7 +119,7 @@ class _JournalSink:
 def diagnostic_journal(directory: str | PathLike[str]) -> Iterator[_JournalSink]:
     root = Path(directory).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
-    # Only our fixed-name, non-symlink journals with the ownership header qualify.
+    # Only regular files with the fixed name pattern and the ownership header qualify.
     journals, _ = _journals(root)
     for path in journals[31:]:
         try:
@@ -187,11 +188,7 @@ def latest_diagnostics(directory: str | PathLike[str]) -> dict[str, Any]:
                         or not (_FIELDS - _OPTIONAL - _DIGESTS - _TRACE_META) <= set(value)
                     ):
                         continue
-                    for key in _OPTIONAL:
-                        value.setdefault(key, None)
-                    for key in _DIGESTS:
-                        value.setdefault(key, None)
-                    for key in _TRACE_META:
+                    for key in _OPTIONAL | _DIGESTS | _TRACE_META:
                         value.setdefault(key, None)
                     if any(
                         value[key] is not None
@@ -216,12 +213,8 @@ def latest_diagnostics(directory: str | PathLike[str]) -> dict[str, Any]:
                         "unknown",
                     ):
                         continue
-                    from typing import get_args
-
-                    from .observability import Outcome
-
                     if (
-                        value["outcome"] not in get_args(Outcome)
+                        value["outcome"] not in _OUTCOMES
                         or type(value["duration_ms"]) is not int
                         or not 0 <= value["duration_ms"] <= 86400000
                         or type(value["streaming"]) is not bool

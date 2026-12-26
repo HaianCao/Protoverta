@@ -251,16 +251,20 @@ def test_gateway_cannot_claim_requested_probabilities_when_provider_ignores_cont
         caught.value.close()
 
 
-@pytest.mark.parametrize("include", [[{}], [[]]])
-def test_malformed_codex_include_is_422_without_provider_io(include):
+@pytest.mark.parametrize("include", [[{}], [[]], ["web_search_call.results"]])
+def test_codex_include_hints_without_a_counterpart_are_left_out(include):
     seen = []
+
+    def upstream(sent, **_kwargs):
+        seen.append(json.loads(sent.data))
+        raise OSError("not needed")
+
     cfg = GatewayConfig("chat", "https://example.invalid/v1", "synthetic", "local", client_profile="codex")
-    with listener(cfg, lambda *a, **k: seen.append(1)) as url:
+    with listener(cfg, upstream) as url:
         with pytest.raises(HTTPError) as caught:
             request(url, "responses", json.dumps({"model": "m", "input": "synthetic", "include": include}).encode())
-        assert caught.value.code == 422
         caught.value.close()
-    assert seen == []
+    assert len(seen) == 1 and "include" not in seen[0]
 
 
 @pytest.mark.parametrize(

@@ -12,13 +12,13 @@ from urllib.request import Request, build_opener
 
 from .context import TokenCount, _has_media, assess_context
 from .core import Protocol, convert_request
-from .discovery import _NoRedirect
+from .discovery import USER_AGENT, _NoRedirect
 from .errors import ConversionError
 from .resources import RequestBudget, attach_budget
 from .transport import DeadlineHTTPHandler, DeadlineHTTPSHandler
 
 if TYPE_CHECKING:
-    from .server import GatewayConfig
+    from .gateway_config import GatewayConfig
 
 
 class NativeCountError(ConversionError):
@@ -92,7 +92,7 @@ class NativeTokenCounter:
         for key in ("stream", "max_tokens", "max_output_tokens", "max_completion_tokens", "store"):
             payload.pop(key, None)
         endpoint = "/messages/count_tokens" if protocol == Protocol.MESSAGES else "/responses/input_tokens"
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": USER_AGENT}
         headers["x-api-key" if config.auth_style == "x-api-key" else "Authorization"] = (
             config.upstream_api_key if config.auth_style == "x-api-key" else "Bearer " + config.upstream_api_key
         )
@@ -170,8 +170,8 @@ def count_input(
         return result.input_tokens, "utf8-json-byte-estimate"
     payload = copy.deepcopy(body)
     if source != config.upstream_protocol:
-        # Generation-only budget is required by Messages conversion, then removed
-        # before the native counting API. Never execute a generation as a fallback.
+        # Converting to Messages needs an output limit, which the counting API does not take. A
+        # generation is never started as a substitute.
         payload.setdefault("max_output_tokens" if source == Protocol.RESPONSES else "max_tokens", 1)
         payload = convert_request(payload, source, config.upstream_protocol)
     if config.provider_profiles is not None:

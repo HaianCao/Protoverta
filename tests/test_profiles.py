@@ -1,4 +1,5 @@
 import copy
+import json
 
 import pytest
 
@@ -59,11 +60,57 @@ def test_codex_profile_rejects_unmapped_behavior(field, value):
         prepare_codex_request(body, Protocol.CHAT)
 
 
-def test_codex_profile_does_not_relocate_later_instructions():
-    body = codex_request()
-    body["input"].append({"role": "developer", "content": "Later instructions"})
-    with pytest.raises(ConversionError, match="mid-conversation"):
-        prepare_codex_request(body, Protocol.MESSAGES, default_max_output_tokens=4096)
+def _messages_history(entries, **options):
+    body = {"model": "m", "input": entries}
+    prepared = prepare_codex_request(body, Protocol.MESSAGES, default_max_output_tokens=64, **options)
+    return convert_request(prepared, "responses", "messages", messages_mid_system=bool(options))
+
+
+def test_codex_later_instructions_stay_in_place_as_labelled_user_text():
+    # What Codex sends after compacting or switching models.
+    result = _messages_history(
+        [
+            {"role": "developer", "content": "First"},
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Hello"},
+            {"role": "developer", "content": [{"type": "input_text", "text": "Later"}]},
+            {"role": "user", "content": "Next"},
+        ]
+    )
+    assert "First" in json.dumps(result["system"]) and "Later" not in json.dumps(result["system"])
+    history = json.dumps(result["messages"])
+    assert history.index("Hello") < history.index("<system-reminder>") < history.index("Later") < history.index("Next")
+    assert {message["role"] for message in result["messages"]} == {"user", "assistant"}
+
+
+def test_codex_later_instructions_never_separate_a_tool_call_from_its_result():
+    result = _messages_history(
+        [
+            {"role": "user", "content": "Hi"},
+            {"type": "function_call", "call_id": "a", "name": "f", "arguments": "{}"},
+            {"type": "function_call", "call_id": "b", "name": "f", "arguments": "{}"},
+            {"role": "developer", "content": "Later"},
+            {"type": "function_call_output", "call_id": "a", "output": "1"},
+            {"type": "function_call_output", "call_id": "b", "output": "2"},
+        ]
+    )
+    kinds = [
+        block["type"]
+        for message in result["messages"][1:]
+        for block in (message["content"] if isinstance(message["content"], list) else [{"type": "text"}])
+    ]
+    assert kinds[:4] == ["tool_use", "tool_use", "tool_result", "tool_result"]
+    assert "Later" in json.dumps(result["messages"][-1])
+
+
+def test_codex_system_role_is_used_only_where_the_listed_model_accepts_it():
+    later = {"role": "developer", "content": "Later"}
+    allowed = _messages_history([{"role": "user", "content": "Hi"}, later], messages_mid_system=True)
+    assert [message["role"] for message in allowed["messages"]] == ["user", "system"]
+    moved = _messages_history(
+        [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Yo"}, later], messages_mid_system=True
+    )
+    assert [message["role"] for message in moved["messages"]] == ["user", "assistant", "user"]
 
 
 def test_multiple_response_tool_calls_stay_in_one_assistant_turn():
@@ -105,3 +152,50 @@ def test_effort_and_sequential_tool_choice_round_trip():
     assert result["parallel_tool_calls"] is False
     body["tool_choice"] = "none"
     assert convert_request(body, "chat", "messages")["tool_choice"] == {"type": "none"}
+
+
+def test_codex_pictures_reach_messages_without_the_detail_hint():
+    picture = {"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo=", "detail": "high"}
+    result = _messages_history(
+        [
+            {"role": "user", "content": [{"type": "input_text", "text": "See"}, dict(picture)]},
+            {"type": "function_call", "call_id": "a", "name": "view_image", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "a", "output": [dict(picture)]},
+        ]
+    )
+    assert json.dumps(result["messages"]).count("iVBORw0KGgo=") == 2
+
+
+GOAL = {"type": "function_call_output", "name": "goal_objective", "namespace": "agent", "output": "Rename add"}
+
+
+@pytest.mark.parametrize("target", ["chat", "messages"])
+def test_codex_goal_note_is_kept_as_labelled_text(target):
+    body = {"model": "m", "input": [{"role": "user", "content": "Hi"}, dict(GOAL)]}
+    prepared = prepare_codex_request(body, Protocol(target), default_max_output_tokens=64)
+    messages = convert_request(prepared, "responses", target)["messages"]
+    assert {message["role"] for message in messages} == {"user"}
+    assert "agent.goal_objective" in json.dumps(messages) and "Rename add" in json.dumps(messages)
+
+
+@pytest.mark.parametrize("target", ["chat", "messages"])
+def test_codex_notes_during_a_tool_call_follow_its_result(target):
+    entries = [
+        {"role": "user", "content": "Hi"},
+        {"type": "function_call", "call_id": "a", "name": "f", "arguments": "{}"},
+        dict(GOAL),
+        {"type": "function_call_output", "call_id": "a", "output": "RESULT"},
+    ]
+    prepared = prepare_codex_request({"model": "m", "input": entries}, Protocol(target), default_max_output_tokens=64)
+    history = json.dumps(convert_request(prepared, "responses", target)["messages"])
+    assert history.index("RESULT") < history.index("Rename add")
+
+
+def test_an_unanswered_call_does_not_hold_back_later_messages():
+    entries = [
+        {"type": "function_call", "call_id": "a", "name": "f", "arguments": "{}"},
+        {"role": "user", "content": "one"},
+        {"role": "assistant", "content": "two"},
+    ]
+    prepared = prepare_codex_request({"model": "m", "input": entries}, Protocol.CHAT)
+    assert prepared["input"] == entries

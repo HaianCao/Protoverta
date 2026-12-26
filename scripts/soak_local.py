@@ -105,9 +105,10 @@ def run_soak(
                     value.update(choices=[], usage=usage)
                 return encode_sse("message", json.dumps(value))
 
-            raw = chunk({"role": "assistant", "content": text}) + chunk({}, "stop")
-            raw += chunk({}, usage={"prompt_tokens": 1, "completion_tokens": 1})
-            if index % 7:
+            raw = chunk({"role": "assistant", "content": text})
+            if index % 7:  # Every seventh stream is cut before the answer finished.
+                raw += chunk({}, "stop")
+                raw += chunk({}, usage={"prompt_tokens": 1, "completion_tokens": 1})
                 raw += encode_sse("message", "[DONE]")
         else:
             raw = json.dumps(

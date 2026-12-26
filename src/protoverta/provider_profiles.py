@@ -14,7 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-from .capabilities import _prefix
+from .capabilities import provider_prefix
 from .core import Protocol
 from .errors import ConversionError
 
@@ -41,7 +41,7 @@ class ProviderProfile:
     sampling_defaults: Mapping[str, float] | None = None
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "base_url", _prefix(self.base_url))
+        object.__setattr__(self, "base_url", provider_prefix(self.base_url))
         object.__setattr__(self, "protocol", Protocol(self.protocol))
         if self.protocol != Protocol.CHAT:
             raise ValueError("chat token profiles require a Chat upstream")
@@ -137,7 +137,7 @@ class GenerationProfile:
     responses_penalties: bool = False
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "base_url", _prefix(self.base_url))
+        object.__setattr__(self, "base_url", provider_prefix(self.base_url))
         object.__setattr__(self, "protocol", Protocol(self.protocol))
         if not isinstance(self.model, str) or not self.model or any(c.isspace() for c in self.model):
             raise ValueError("profile model must be an exact model ID")
@@ -199,7 +199,7 @@ class ProviderProfiles:
         return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     def supports_prompt_cache(self, base_url: str, protocol: Protocol | str, model: Any) -> bool:
-        record = self._records.get((_prefix(base_url), Protocol(protocol), model))
+        record = self._records.get((provider_prefix(base_url), Protocol(protocol), model))
         return (
             record is not None and getattr(record, "prompt_cache_semantics", None) == "anthropic_ephemeral_system_end"
         )
@@ -207,7 +207,7 @@ class ProviderProfiles:
     def supports_responses_penalties(self, base_url: str, protocol: Protocol | str, model: Any) -> bool:
         if not isinstance(model, str):
             return False
-        record = self._records.get((_prefix(base_url), Protocol(protocol), model))
+        record = self._records.get((provider_prefix(base_url), Protocol(protocol), model))
         return isinstance(record, GenerationProfile) and record.responses_penalties
 
     @classmethod
@@ -242,7 +242,7 @@ class ProviderProfiles:
         model = body.get("model")
         if not isinstance(model, str):
             raise ConversionError("provider profile requires an exact model ID")
-        record = self._records.get((_prefix(base_url), Protocol(protocol), model))
+        record = self._records.get((provider_prefix(base_url), Protocol(protocol), model))
         if record is None:
             return body
         result = copy.deepcopy(body)
@@ -280,7 +280,7 @@ class ProviderProfiles:
     def _aliases(self, base_url: str, protocol: Protocol | str, model: Any) -> Mapping[str, Mapping[str, str]] | None:
         if not isinstance(model, str):
             return None
-        record = self._records.get((_prefix(base_url), Protocol(protocol), model))
+        record = self._records.get((provider_prefix(base_url), Protocol(protocol), model))
         return record.parameter_aliases if isinstance(record, ProviderProfile) else None
 
     def restore(self, base_url: str, protocol: Protocol | str, model: Any, body: dict[str, Any]) -> dict[str, Any]:

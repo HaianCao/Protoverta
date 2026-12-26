@@ -16,7 +16,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.request import build_opener
 
-from protoverta import server
+from protoverta import gateway_handler, server
 from protoverta.sse import SSEParser
 from protoverta.stream_encoder import StreamEncoder
 from protoverta.stream_pipe import (
@@ -280,7 +280,7 @@ class StreamDiagnostics:
                 original_handler = server.make_handler
 
                 def make_handler(config, *, upstream_open=None, observer=None):
-                    opener = upstream_open or build_opener(server._RedirectBlocker()).open
+                    opener = upstream_open or build_opener(gateway_handler._RedirectBlocker()).open
                     return original_handler(config, upstream_open=self.wrap_open(opener), observer=observer)
 
                 stack.enter_context(patch.object(server, "make_handler", make_handler))

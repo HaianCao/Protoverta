@@ -7,16 +7,25 @@ import copy
 import io
 import json
 import math
+import re
+import threading
 import time
 from collections.abc import Callable
 from email.message import Message
 from email.utils import parsedate_to_datetime
+from functools import partial
 from http.client import HTTPException
-from typing import Any, Protocol, Self, TypeVar
+from typing import TYPE_CHECKING, Any, Protocol, Self, TypeVar
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
-from .error_classes import ErrorClass, RetryPolicy, classify, describe
+from .cli_notices import MOST_NOTICES, SHORTEST_NOTICE, ClientWait, wait_message
+from .error_classes import ErrorClass, RetryPolicy, classify, describe, named_wait
+from .resources import ClientDisconnected, DeadlineExceeded, NoAnswer
+from .sse import SSEParser
+
+if TYPE_CHECKING:
+    from .adaptation import AdaptedRequest
 
 
 class RetryHeaders(Protocol):
@@ -49,6 +58,21 @@ class UpstreamOpener(Protocol[ResponseT_co]):
     def __call__(self, request: Request, *, timeout: float) -> ResponseT_co: ...
 
 
+#: The share of ``progress_timeout`` after which a first attempt without a single byte is abandoned.
+_FIRST_PATIENCE = 0.4
+#: Retries for an unknown error that never changes; a passing problem ends or changes sooner.
+_MOST_SAME_UNKNOWN = 2
+#: Request IDs, times and counters inside an error text.
+_VARYING = re.compile(r"\b[\w-]*\d[\w-]*\b")
+#: Seconds a CLI may wait silently before it asks again.
+_LONGEST_CLIENT_WAIT = 60.0
+_MOST_HANDED_BACK = 32
+#: A client that comes back later than this after the wait asks something new.
+_FORGET_SECONDS = 120.0
+#: What is left of a wait when Claude Code comes back is shown again from this length on.
+_WORTH_REPEATING = 15.0
+
+
 def retry_after(headers: RetryHeaders | None, *, now: float | None = None) -> float | None:
     """Seconds to wait from a ``Retry-After`` header (delta seconds or an HTTP date), or ``None``."""
     raw = headers.get("Retry-After") if headers else None
@@ -62,6 +86,15 @@ def retry_after(headers: RetryHeaders | None, *, now: float | None = None) -> fl
         except (ValueError, TypeError, OverflowError):
             return None
     return max(0.0, seconds) if math.isfinite(seconds) else None
+
+
+def useful_to_client(name: str, value: str) -> bool:
+    """Whether a CLI should see this header of a failure that is not retried any more.
+
+    Codex sleeps as long as ``Retry-After`` says without a word to the user, and
+    a used-up allowance can name hours.
+    """
+    return name.lower() != "retry-after" or (retry_after({"Retry-After": value}) or 0) <= _LONGEST_CLIENT_WAIT
 
 
 def open_with_retry(
@@ -139,6 +172,22 @@ class RetryState:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self.clock = clock
         self.gave_up_at: float | None = None
+        #: Requests handed back to the client for the time of a wait, oldest first.
+        self._handed_back: dict[str, RetryRun] = {}
+        self._lock = threading.Lock()
+
+    def hand_back(self, key: str, run: RetryRun) -> None:
+        with self._lock:
+            self._handed_back.pop(key, None)
+            while len(self._handed_back) >= _MOST_HANDED_BACK:
+                del self._handed_back[next(iter(self._handed_back))]
+            self._handed_back[key] = run
+
+    def come_back(self, key: Callable[[], str]) -> RetryRun | None:
+        """The attempts so far, when the client sends a request again that was handed back."""
+        with self._lock:
+            run = self._handed_back.pop(key(), None) if self._handed_back else None
+        return run if run is not None and self.clock() - run.due < _FORGET_SECONDS else None
 
     def may_retry(self, window: float) -> bool:
         gave_up = self.gave_up_at
@@ -203,7 +252,7 @@ def _stream_verdict(protocol: str, event: Any) -> str:
     if not isinstance(payload, dict):
         return "ok"
     if protocol == "chat":
-        if "error" in payload:
+        if payload.get("error"):
             return "failed"
         choices = payload.get("choices")
         for choice in choices if isinstance(choices, list) else []:
@@ -221,18 +270,38 @@ def _stream_verdict(protocol: str, event: Any) -> str:
     return "pending" if kind in _PENDING_EVENTS.get(protocol, frozenset()) else "ok"
 
 
-def _prefetch(response: Any, protocol: str, budget: Any, limit: int) -> tuple[bytes, str, str | None]:
-    """Read a stream until it produces output, fails or ends; keep every byte read."""
-    from .sse import SSEParser
+def _plain_verdict(raw: bytes) -> tuple[str, str | None]:
+    """The verdict for a body without events, from a server that ignored ``stream: true``."""
+    try:
+        payload = json.loads(raw)
+    except (ValueError, RecursionError):
+        return "ended", None
+    if not isinstance(payload, dict):
+        return "ended", None
+    failed = payload.get("error") or payload.get("type") == "error"
+    return ("failed", raw.decode("utf-8", "replace")) if failed else ("ok", None)
 
-    parser = SSEParser()
+
+def read_until_output(read: Callable[[], bytes], protocol: str, limit: int) -> tuple[bytes, str, str | None]:
+    """Read a stream until it produces output, fails or ends.
+
+    Returns every byte read, the verdict (``ok``, ``failed`` or ``ended``) and the
+    data of the event that failed.
+    """
+    parser = SSEParser(errors="replace")
     prefix = bytearray()
+    events_seen = False
     while len(prefix) <= limit:
-        chunk = budget.read(response, 4096, streaming=True)
+        chunk = read()
         if not chunk:
-            return bytes(prefix), "ended", None
-        prefix.extend(chunk)
-        for event in parser.feed(chunk):
+            return bytes(prefix), *(("ended", None) if events_seen else _plain_verdict(bytes(prefix)))
+        prefix += chunk
+        try:
+            events = parser.feed(chunk)
+        except ValueError:
+            break  # Not ours to judge; the stream validator reports it.
+        events_seen = events_seen or bool(events)
+        for event in events:
             verdict = _stream_verdict(protocol, event)
             if verdict == "failed":
                 return bytes(prefix), "failed", event.data
@@ -241,17 +310,146 @@ def _prefetch(response: Any, protocol: str, budget: Any, limit: int) -> tuple[by
     return bytes(prefix), "ok", None  # Large metadata-only start: the pipeline decides.
 
 
-def _final_error(exc: HTTPError, body: bytes) -> HTTPError:
-    """The last provider error, readable again and marked not retryable."""
+class RetryRun:
+    """The attempts at one request: whether to make another, and what the log says.
+
+    ``wait`` sleeps until the next attempt and may raise when the client is gone.
+    ``time_left`` is the time the whole request still has.
+
+    With ``client`` (``messages`` or ``responses``) and ``key``, a wait raises
+    :class:`~protoverta.cli_notices.ClientWait` instead: the client shows the wait
+    and sends the request again, which then goes on from ``RetryState.come_back``.
+    """
+
+    def __init__(
+        self,
+        policy: RetryPolicy,
+        state: RetryState,
+        log: Callable[[str], None] | None,
+        wait: Callable[[float], None],
+        *,
+        time_left: Callable[[], float] = lambda: math.inf,
+        client: str | None = None,
+        key: Callable[[], str] | None = None,
+        earlier: RetryRun | None = None,
+    ) -> None:
+        self.policy = policy
+        self.state = state
+        self.log = log
+        self.wait = wait
+        self.time_left = time_left
+        self.client = client
+        self.key = key
+        self.retries: int = earlier.retries if earlier else 0
+        self.waited: float = earlier.waited if earlier else 0.0
+        self.notices: int = earlier.notices if earlier else 0
+        self.due: float = earlier.due if earlier else 0.0
+        #: The request as adapted so far; the caller sets and reads it.
+        self.adapted: AdaptedRequest | None = earlier.adapted if earlier else None
+        self._notice: tuple[ErrorClass, int | None, str] | None = earlier._notice if earlier else None
+        self._last_unknown: str | None = earlier._last_unknown if earlier else None
+        self._same_unknown: int = earlier._same_unknown if earlier else 0
+
+    def _repeats_itself(self, error_class: ErrorClass, reason: str) -> bool:
+        """Whether an error of unknown cause keeps coming back in the same words."""
+        words = _VARYING.sub("", reason) if error_class == "unknown" else None
+        self._same_unknown = self._same_unknown + 1 if words == self._last_unknown else 0
+        self._last_unknown = words
+        return words is not None and self._same_unknown >= _MOST_SAME_UNKNOWN
+
+    def note(self, message: str) -> None:
+        if self.log is not None:
+            # Diagnostics must never fail a request.
+            with contextlib.suppress(Exception):
+                self.log(message)
+
+    def again(
+        self,
+        error_class: ErrorClass,
+        reason: str,
+        *,
+        status: int | None = None,
+        headers: Any = None,
+        at_once: bool = False,
+    ) -> bool:
+        """Wait and return True when the request should be sent again.
+
+        ``at_once`` skips the wait after a provider that was silent: the client
+        has waited long enough already.
+        """
+        policy = self.policy
+        if self.retries >= policy.max_retries or not policy.retryable(error_class, status, headers):
+            return False
+        if self._repeats_itself(error_class, reason):
+            return False
+        if not self.state.may_retry(policy.give_up_window_seconds):
+            return False
+        asked = retry_after(headers)
+        if asked is None:
+            asked = named_wait(reason)
+        delay = 0.0 if at_once else policy.delay(asked, self.retries)
+        if self.waited + delay > policy.max_total_seconds or delay >= self.time_left() - 1:
+            return False
+        self.retries += 1
+        self.note(f"{reason}; retry {self.retries}/{policy.max_retries} in {delay:.0f}s")
+        self.waited += delay
+        message = reason.partition("): ")[2]
+        self._notice = (error_class, status, message)
+        self.due = self.state.clock() + delay
+        if delay >= SHORTEST_NOTICE:
+            self._tell(delay)
+        self.wait(delay)
+        return True
+
+    def _tell(self, seconds: float) -> None:
+        """Hand the request back to a client that shows the wait."""
+        if self.client is None or self.key is None or self._notice is None:
+            return
+        if self.notices >= MOST_NOTICES[self.client]:
+            return
+        self.notices += 1
+        self.state.hand_back(self.key(), self)
+        turn = f"{self.retries} of {self.policy.max_retries}"
+        raise ClientWait(wait_message(*self._notice, seconds, turn), seconds)
+
+    def finish_wait(self) -> None:
+        """Wait for what is left when the client is back before the time."""
+        left = self.due - self.state.clock()
+        if left <= 0:
+            return
+        if self.client == "messages" and left >= _WORTH_REPEATING:
+            self._tell(left)
+        self.wait(left)
+
+    def give_up(self, reason: str) -> None:
+        if not self.state.may_retry(self.policy.give_up_window_seconds):
+            self.note(f"{reason}; passed through (retries ran out moments ago)")
+        elif self.retries:
+            self.note(f"gave up after {self.retries} retries: {reason}")
+            self.state.give_up()
+        else:
+            self.note(f"not retried: {reason}")
+
+    def succeeded(self) -> None:
+        self.state.succeeded()
+        if self.retries:
+            self.note(f"succeeded after {self.retries} retries")
+
+
+def _final_error(exc: HTTPError, body: bytes, *, retried_here: bool = True) -> HTTPError:
+    """The last provider error, readable again; not retryable if retries already ran here."""
     headers: Message = copy.copy(exc.headers) if exc.headers is not None else Message()
-    del headers["x-should-retry"]
-    headers["x-should-retry"] = "false"
+    if retried_here:
+        del headers["x-should-retry"]
+        headers["x-should-retry"] = "false"
     exc.close()
     return HTTPError(exc.url, exc.code, exc.msg, headers, io.BytesIO(body))
 
 
-def _is(exc: BaseException, name: str) -> bool:
-    return any(kind.__name__ == name for kind in type(exc).__mro__)
+def _is_local(exc: BaseException) -> bool:
+    """Whether a time limit or the client ended the attempt, and not the provider."""
+    cause = getattr(exc, "reason", exc)
+    return isinstance(cause, DeadlineExceeded | NoAnswer | ClientDisconnected)
 
 
 def open_with_policy(
@@ -266,103 +464,157 @@ def open_with_policy(
     admission: Admission | None = None,
     log: Callable[[str], None] | None = None,
     max_prefetch_bytes: int = 8 * 1024 * 1024,
+    adapted: AdaptedRequest | None = None,
+    client: str | None = None,
+    key: Callable[[], str] | None = None,
 ) -> tuple[Any, str | None]:
     """Send ``request``, waiting and resending while the failure class is retryable.
 
     A stream is read until it produces output; a stream that fails or ends
     before that counts as a failed attempt. Output is never resent. The last
     failure reaches the caller unchanged except for ``x-should-retry: false``.
-    Local deadlines and client disconnects are never retried.
+    A provider that goes silent before any output is asked once more, sooner when
+    it sent nothing at all; a slow model gets the full time then. Other local
+    deadlines and client disconnects are never retried. With ``adapted``,
+    a request the provider refuses as invalid is resent without its optional parts.
+    ``client`` and ``key`` let the client show the waits, see :class:`RetryRun`.
     """
-    attempt = 0
-    waited = 0.0
+    asked_again = False
+    response: Any = None
+    lease: str | None = None
 
-    def note(message: str) -> None:
-        if log is not None:
-            # Diagnostics must never fail a request.
-            with contextlib.suppress(Exception):
-                log(message)
+    def end_attempt() -> None:
+        """Give back what the attempt holds; safe to call twice."""
+        nonlocal response, lease
+        ended, response = response, None
+        held, lease = lease, None
+        try:
+            if ended is not None:
+                ended.close()
+        finally:
+            if admission is not None and held is not None:
+                admission.release(held)
 
-    def retry(error_class: ErrorClass, status: int | None, headers: Any, reason: str) -> bool:
-        nonlocal attempt, waited
-        if attempt >= policy.max_retries or not policy.retryable(error_class, status, headers):
-            return False
-        if not state.may_retry(policy.give_up_window_seconds):
-            return False
-        delay = policy.delay(retry_after(headers) if headers is not None else None)
-        total_left = budget.total_timeout - (budget.clock() - budget.started)
-        if waited + delay > policy.max_total_seconds or delay >= total_left - 1:
-            return False
-        attempt += 1
-        note(f"{reason}; retry {attempt}/{policy.max_retries} in {delay:.0f}s")
-        budget.wait(delay)
+    def wait(seconds: float) -> None:
+        end_attempt()  # Others may use the slot meanwhile, and the client may leave.
+        budget.wait(seconds)
         budget.progress()  # A deliberate wait is not a stalled provider.
-        waited += delay
-        return True
 
-    def give_up(reason: str) -> None:
-        if not state.may_retry(policy.give_up_window_seconds):
-            note(f"{reason}; passed through (retries ran out moments ago)")
-            return
-        note(f"gave up after {attempt} retries: {reason}" if attempt else f"not retried: {reason}")
-        if attempt:
-            state.give_up()
+    earlier = state.come_back(key) if key is not None else None
+    run = RetryRun(
+        policy,
+        state,
+        log,
+        wait,
+        time_left=lambda: budget.total_timeout - (budget.clock() - budget.started),
+        client=client,
+        key=key,
+        earlier=earlier,
+    )
+    if earlier is not None and earlier.adapted is not None:
+        adapted = earlier.adapted
+        adapted.apply_to(request)
+    run.adapted = adapted
 
-    def release(lease: str | None) -> None:
-        if admission:
-            admission.release(lease)
+    def ask_again(exc: BaseException) -> bool:
+        """Whether to resend after the provider went silent."""
+        nonlocal asked_again
+        cause = getattr(exc, "reason", exc)
+        if not isinstance(cause, NoAnswer) and getattr(cause, "kind", None) != "progress_timeout":
+            return False
+        reason = f"network (the provider sent no answer for {budget.clock() - budget.last_progress:.0f}s)"
+        if streaming and not asked_again:
+            asked_again = True
+            budget.begin_attempt(None)
+            if run.again("network", reason, at_once=True):
+                return True
+        run.give_up(reason)
+        return False
 
-    while True:
+    def adapt(status: int | None, body: object) -> bool:
+        if adapted is None:
+            return False
+        again = adapted.refused(status, body)
+        adapted.apply_to(request)  # Also when it only waits: pictures left out on trial may be back.
+        return again
+
+    def accept() -> None:
+        if adapted is not None:
+            adapted.accepted()
+        run.succeeded()
+
+    def read_chunk(response: Any) -> bytes:
+        chunk: bytes = budget.read(response, 4096, streaming=True)
+        budget.heard()
+        return chunk
+
+    def attempt() -> bool:
+        """Open the request once; False to do it again."""
+        nonlocal response, lease
         lease = admission.acquire() if admission else None
+        if streaming and policy.enabled:
+            budget.begin_attempt(None if asked_again else _FIRST_PATIENCE * budget.progress_timeout)
         try:
             response = opener(request, timeout=budget.remaining())
         except HTTPError as exc:
-            release(lease)
+            end_attempt()
             try:
                 body = exc.read(_ERROR_BODY_BYTES) if exc.fp is not None else b""
-            except (OSError, ValueError):
+            except (OSError, ValueError, HTTPException):
                 body = b""
+            exc.close()
+            if adapt(exc.code, body):
+                return False
             error_class = classify(exc.code, body)
             reason = describe(error_class, exc.code, body)
-            if retry(error_class, exc.code, exc.headers, reason):
-                exc.close()
-                continue
-            give_up(reason)
-            raise _final_error(exc, body) from None
+            if run.again(error_class, reason, status=exc.code, headers=exc.headers):
+                return False
+            run.give_up(reason)
+            raise _final_error(exc, body, retried_here=policy.enabled) from None
         except (URLError, OSError, HTTPException) as exc:
-            release(lease)
-            local = _is(exc, "DeadlineExceeded") or _is(exc, "ClientDisconnected")
-            if local or not retry("network", None, None, f"network ({type(exc).__name__})"):
-                if not local:
-                    give_up(f"network ({type(exc).__name__})")
+            end_attempt()
+            if ask_again(exc):
+                return False
+            if _is_local(exc):
                 raise
-            continue
-        except BaseException:
-            release(lease)
+            reason = f"network ({type(exc).__name__})"
+            if run.again("network", reason):
+                return False
+            run.give_up(reason)
             raise
         if not streaming:
-            state.succeeded()
-            if attempt:
-                note(f"succeeded after {attempt} retries")
-            return response, lease
+            accept()
+            return True
         try:
-            prefix, verdict, data = _prefetch(response, protocol, budget, max_prefetch_bytes)
+            prefix, verdict, data = read_until_output(partial(read_chunk, response), protocol, max_prefetch_bytes)
         except (OSError, HTTPException) as exc:
-            if _is(exc, "DeadlineExceeded") or _is(exc, "ClientDisconnected"):
-                response.close()
-                release(lease)
+            if _is_local(exc):
+                end_attempt()
+                if ask_again(exc):
+                    return False
                 raise
             prefix, verdict, data = b"", "ended", None
         if verdict == "ok":
-            state.succeeded()
-            if attempt:
-                note(f"succeeded after {attempt} retries")
-            return PrefixedResponse(response, prefix), lease
+            accept()
+            response = PrefixedResponse(response, prefix)
+            return True
+        if data and adapt(None, data):
+            end_attempt()
+            return False
         error_class = classify(None, data, stream_before_output=True) if data else "stream_interrupted"
         reason = describe(error_class, None, data) if data else "stream_interrupted (stream ended before output)"
-        if retry(error_class, None, None, reason):
-            response.close()
-            release(lease)
-            continue
-        give_up(reason)
-        return PrefixedResponse(response, prefix), lease
+        if run.again(error_class, reason):
+            return False
+        run.give_up(reason)
+        response = PrefixedResponse(response, prefix)
+        return True
+
+    try:
+        if earlier is not None:
+            run.finish_wait()
+        while not attempt():
+            pass
+    except BaseException:
+        end_attempt()
+        raise
+    return response, lease

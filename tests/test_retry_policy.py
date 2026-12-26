@@ -11,8 +11,10 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 from protoverta.core import Protocol
-from protoverta.error_classes import DEFAULT_RETRY_CLASSES, RetryPolicy, classify
+from protoverta.error_classes import DEFAULT_RETRY_CLASSES, RetryPolicy, classify, describe, named_wait
+from protoverta.retry import RetryRun, RetryState, _stream_verdict, read_until_output
 from protoverta.server import GatewayConfig, GatewayHTTPServer, make_handler
+from protoverta.sse import SSEEvent
 
 # Messages seen from real providers (2026-11-07 .. 2026-11-10 live checks).
 AZURE = {
@@ -46,9 +48,43 @@ OPENROUTER_MESSAGES_400 = {
         (400, OPENROUTER_BAD_MODEL, "model_not_found"),
         (401, AGENTROUTER_CLIENT, "auth"),
         (403, {"error": {"message": "Your input was flagged by the safety system"}}, "content_policy"),
+        (422, {"error": {"message": "input rejected by content safety screening"}}, "content_policy"),
+        (503, {"error": {"message": "content safety screening is temporarily unavailable"}}, "overloaded"),
         (400, NIM_REQUIRED, "invalid_request"),
+        (
+            400,
+            {"error": {"message": "[1210][Invalid API parameter, please check the documentation.]"}},
+            "invalid_request",
+        ),
         (400, OPENROUTER_MESSAGES_400, "invalid_request"),
         (429, {"error": {"message": "too many tokens per minute"}}, "rate_limit"),
+        (
+            429,
+            {"error": {"message": "Rate limit exceeded: free-models-per-day-high-balance. ", "code": 429}},
+            "billing",
+        ),
+        (429, {"error": {"message": "Daily limit reached"}}, "billing"),
+        (429, {"error": {"message": "Quota exceeded", "code": "insufficient_quota"}}, "billing"),
+        (
+            429,
+            {"error": {"message": "Limit on tokens per day (TPD) reached. Please try again in 7m12s."}},
+            "rate_limit",
+        ),
+        (429, {"error": {"message": "Rate limit exceeded: free-models-per-min."}}, "rate_limit"),
+        (
+            429,
+            {
+                "error": {
+                    "message": "You've used this period's free allowance. Your next rolling 7-day period starts on 31 Dec."
+                }
+            },
+            "billing",
+        ),
+        (429, {"error": {"message": "Free tier limit reached"}}, "billing"),
+        (429, {"error": {"message": "Your free quota is exhausted"}}, "billing"),
+        (429, {"error": {"message": "Quota exceeded for requests per minute"}}, "rate_limit"),
+        (429, {"error": {"message": "You exceeded your current quota. Please retry in 21s."}}, "rate_limit"),
+        (429, {"error": {"message": "Model is rate-limited. Add your own key to use your own limits"}}, "rate_limit"),
         (402, {"error": {"message": "Payment required"}}, "billing"),
         (400, {"error": {"message": "insufficient credits for this request"}}, "billing"),
         (400, {"error": {"message": "This model's maximum context length is 128000 tokens"}}, "context_length"),
@@ -62,6 +98,37 @@ OPENROUTER_MESSAGES_400 = {
 def test_real_provider_errors_are_classified(status, body, expected):
     raw = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
     assert classify(status, raw) == expected
+
+
+@pytest.mark.parametrize("status", [405, 406, 410, 411, 414, 415, 417, 431, 451, 501, 505])
+def test_a_status_that_will_not_change_is_not_retried(status):
+    assert not RetryPolicy().retryable(classify(status, b"no"), status)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "kind", "words"),
+    [
+        # NVIDIA NIM, 2026-12-25: the session hung on a model that had been removed.
+        (
+            410,
+            {
+                "type": "about:blank",
+                "title": "Gone",
+                "status": 410,
+                "detail": "The model 'a/b' has reached its end of life on 2026-10-03 and is no longer available.",
+            },
+            "model_not_found",
+            "end of life",
+        ),
+        (400, {"error": {"message": "The model x has been decommissioned"}}, "model_not_found", "decommissioned"),
+        (422, {"detail": [{"loc": ["body"], "msg": "field is required"}]}, "invalid_request", "field is required"),
+        (400, {"code": 1001, "msg": "unknown model"}, "model_not_found", "unknown model"),
+    ],
+)
+def test_other_error_shapes_are_read(status, body, kind, words):
+    raw = json.dumps(body).encode()
+    assert classify(status, raw) == kind
+    assert words in describe(kind, status, raw)
 
 
 def test_stream_and_transport_failures():
@@ -107,7 +174,36 @@ def test_retry_hints_and_delay():
     assert not policy.retryable("auth", 401)
     assert policy.delay() == pytest.approx(72)
     assert policy.delay(retry_after=120) == 120
+    assert [policy.delay(10, retries) for retries in range(5)] == [10, 20, 40, pytest.approx(72), pytest.approx(72)]
+    assert policy.delay(retry_after=0) == 5
+    assert RetryPolicy(delay_seconds=0).delay(0) == 0
     assert not RetryPolicy(enabled=False).retryable("server", 500)
+
+
+@pytest.mark.parametrize(
+    ("message", "seconds"),
+    [
+        ("All slots are busy. Please retry in 10 seconds (exponential backoff if it repeats).", 10),
+        ("Rate limit reached. Please try again in 1m30.5s.", 90.5),
+        ("Please try again in 120ms. Visit the limits page.", 0.12),
+        ("Try again after 2 hours", 7200),
+        ("Retry in 250 milliseconds", 0.25),
+        ("Please try again in a moment", None),
+        ("retry in 3 steps", None),
+        ("", None),
+    ],
+)
+def test_waits_named_in_the_message(message, seconds):
+    assert named_wait(message) == (None if seconds is None else pytest.approx(seconds))
+
+
+def test_the_description_beside_a_generic_message_is_read():
+    body = {"code": 529, "message": "Server error", "description": "Server overloaded. Please retry in 10 seconds."}
+    waits = []
+    run = RetryRun(RetryPolicy(jitter=0), RetryState(), None, waits.append)
+    while run.again(classify(529, body), describe("overloaded", 529, body), status=529):
+        pass
+    assert waits == [10, 20, 40] + [60] * 7
 
 
 # --- Gateway integration -------------------------------------------------
@@ -208,6 +304,43 @@ def test_deterministic_errors_are_not_retried_and_marked_final():
     assert "not a valid model id" in payload.decode().lower()
 
 
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        (b'{"title":"Gone","status":410,"detail":"The model has reached its end of life."}', "end of life"),
+        (b"model switched off", "model switched off"),
+        (b"<html><body>Gone</body></html>", "upstream HTTP 410"),
+        (b"", "upstream HTTP 410"),
+    ],
+)
+def test_the_reason_reaches_the_client_whatever_its_form(raw, shown):
+    with gateway(Upstream(http_error(410, raw))) as address:
+        status, _, answer = call(address, "/v1/chat/completions", CHAT_REQUEST)
+    assert status == 410
+    assert shown in json.loads(answer)["error"]["message"]
+
+
+def test_an_unknown_error_that_never_changes_is_given_up_early():
+    upstream = Upstream(lambda: http_error(400, {"error": {"message": f"Kaputt (request {upstream.calls}a7)"}}))
+    with gateway(upstream) as address:
+        status, _, payload = call(address, "/v1/chat/completions", CHAT_REQUEST)
+    assert (status, upstream.calls) == (400, 3)
+    assert b"Kaputt" in payload
+
+
+def test_an_unknown_error_that_changes_is_retried():
+    replies = [http_error(400, {"error": {"message": word}}) for word in ("one", "two", "three", "four")]
+    upstream = Upstream(*replies, CHAT_OK)
+    with gateway(upstream) as address:
+        status, _, _ = call(address, "/v1/chat/completions", CHAT_REQUEST)
+    assert (status, upstream.calls) == (200, 5)
+
+
+def test_a_chat_chunk_that_says_there_is_no_error_is_not_a_failure():
+    event = SSEEvent("message", '{"error":null,"choices":[{"delta":{"content":"hi"}}]}')
+    assert _stream_verdict("chat", event) == "ok"
+
+
 def test_exhausted_retries_return_the_last_error_and_open_a_give_up_window():
     logs = []
     upstream = Upstream(lambda: http_error(503, AGENTROUTER_NO_CHANNEL))
@@ -244,7 +377,7 @@ FAILED = {
 
 
 def test_stream_failing_before_output_is_retried_on_a_native_route(monkeypatch):
-    from protoverta import server
+    from protoverta import gateway_handler
 
     good = sse(
         CREATED,
@@ -253,7 +386,7 @@ def test_stream_failing_before_output_is_retried_on_a_native_route(monkeypatch):
     upstream = Upstream(sse(CREATED, FAILED), b"", good)
     # The native validator would reject this deliberately short stream; only
     # the retry decision is under test, so let it pass bytes through.
-    monkeypatch.setattr(server, "StreamValidator", _PassThrough)
+    monkeypatch.setattr(gateway_handler, "StreamValidator", _PassThrough)
     with gateway(upstream, Protocol.RESPONSES) as address:
         status, _, payload = call(address, "/v1/responses", {"model": "m", "input": "hi", "stream": True})
     assert status == 200 and upstream.calls == 3
@@ -274,3 +407,35 @@ class _PassThrough:
 
     def finish(self):
         return b""
+
+
+def test_a_server_that_ignores_streaming_is_read_at_the_first_attempt():
+    error = json.dumps({"error": {"message": "model is overloaded"}}).encode()
+    upstream = Upstream(error, CHAT_OK)
+    config = GatewayConfig(
+        Protocol.CHAT,
+        "https://example.invalid/v1",
+        "upstream-key",
+        "local",
+        retry_policy=RetryPolicy(delay_seconds=0, jitter=0),
+        client_profile="codex",
+        messages_usage_policy="deferred",
+    )
+    server = GatewayHTTPServer(("127.0.0.1", 0), make_handler(config, upstream_open=upstream))
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    try:
+        status, _, payload = call(server.server_address, "/v1/responses", {"model": "m", "input": "hi", "stream": True})
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert status == 200 and b"response.completed" in payload
+    assert upstream.calls == 2  # The error is retried, the answer is not.
+
+
+@pytest.mark.parametrize(
+    ("body", "verdict"),
+    [(b"", "ended"), (b"<html>", "ended"), (b"[]", "ended"), (b'{"id": 1}', "ok"), (b'{"error": "busy"}', "failed")],
+)
+def test_the_verdict_on_a_body_without_events(body, verdict):
+    chunks = iter([body, b""])
+    assert read_until_output(lambda: next(chunks), "chat", 1000)[1] == verdict

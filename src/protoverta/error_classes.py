@@ -49,8 +49,7 @@ ERROR_CLASSES: tuple[ErrorClass, ...] = (
     "unknown",
 )
 
-# Transient failures, plus errors whose cause is not known: the original
-# request ("many other red errors should be retried") is kept for those.
+# Transient failures, and errors whose cause is not known: some of those pass as well.
 DEFAULT_RETRY_CLASSES: frozenset[ErrorClass] = frozenset(
     {"rate_limit", "overloaded", "server", "network", "stream_interrupted", "backend_mismatch", "unknown"}
 )
@@ -76,7 +75,7 @@ _TYPE_CLASSES: dict[str, ErrorClass] = {
     "policy_refusal": "content_policy",
 }
 
-_CONTENT_POLICY = re.compile(r"content (filter|policy|management)|safety system|flagged")
+_CONTENT_POLICY = re.compile(r"content (filter|policy|management|safety)|safety (system|screening)|flagged")
 
 # Ordered: the first matching pattern wins. Patterns are lower-case.
 _MESSAGE_RULES: tuple[tuple[str, ErrorClass], ...] = (
@@ -94,7 +93,7 @@ _MESSAGE_RULES: tuple[tuple[str, ErrorClass], ...] = (
         "context_length",
     ),
     (
-        r"model .*(not found|does not exist|not available|is not supported)|not a valid model|unknown model|no such model|invalid model",
+        r"model .*(not found|does not exist|not available|is not supported|no longer (available|supported)|end of life|decommissioned|discontinued)|not a valid model|unknown model|no such model|invalid model",
         "model_not_found",
     ),
     (
@@ -104,7 +103,7 @@ _MESSAGE_RULES: tuple[tuple[str, ErrorClass], ...] = (
     (r"rate.?limit|too many requests", "rate_limit"),
     (_CONTENT_POLICY.pattern, "content_policy"),
     (
-        r"\bis required\b|extra inputs|unsupported (parameter|value|field)|invalid (type|value|request|json)|must be (a|an|one of)|unexpected value",
+        r"\bis required\b|extra inputs|unsupported (parameter|value|field)|invalid (type|value|request|json|(api )?parameter)|must be (a|an|one of)|unexpected value",
         "invalid_request",
     ),
 )
@@ -119,14 +118,138 @@ _STATUS_CLASSES: dict[int, ErrorClass] = {
     404: "model_not_found",
     408: "network",
     409: "server",
+    410: "model_not_found",
     413: "context_length",
+    451: "auth",
     429: "rate_limit",
     500: "server",
     502: "server",
     503: "overloaded",
     504: "server",
     529: "overloaded",
+    # Statements about the request or the address; the same request gets the same answer.
+    **dict.fromkeys((405, 406, 411, 414, 415, 417, 431, 501, 505), "invalid_request"),
 }
+
+
+# A used-up allowance answers 429 like a short burst limit, but waiting a minute
+# does not help. When the provider names a wait itself, that wait counts.
+_LONG_QUOTA = re.compile(r"\b(per[- _]?(day|week|month)|daily|weekly|monthly)\b")
+_ALLOWANCE = r"(allowance|quota|free[- ](tier|usage|plan|credits?|limit)|trial)"
+_SPENT = r"(used|reached|exceeded|exhausted|ran out|depleted|no (more|remaining))"
+_USED_UP = re.compile(rf"\b{_SPENT}\b[^.]*\b{_ALLOWANCE}\b|\b{_ALLOWANCE}\b[^.]*\b{_SPENT}\b")
+_SHORT_LIMIT = re.compile(r"\b(per[- _]?(second|minute|hour)|[rt]p[sm]|concurren\w+)\b")
+
+
+def _allowance_used_up(kind: str, text: str) -> bool:
+    if kind == "insufficient_quota":
+        return True
+    used_up = _LONG_QUOTA.search(text) or _USED_UP.search(text)
+    return bool(used_up) and not _NAMED_WAIT.search(text) and not _SHORT_LIMIT.search(text)
+
+
+_PROMPT_TOO_LONG = re.compile(
+    r"context (length|window)|maximum context|too many (input )?tokens|(prompt|input) is too long|prompt_too_long"
+)
+_OUTPUT_LIMIT = re.compile(r"max_(completion_|output_)?tokens")
+_CONTEXT_CODES = frozenset({"context_length_exceeded", "context_window_exceeded", "max_context_length_exceeded"})
+
+
+#: With less room than this for the answer, the conversation has to be shortened.
+SMALLEST_OUTPUT = 2048
+_NUMBER = re.compile(r"\d[\d,]*")
+_SUM = re.compile(r"(\d[\d,]*) \+ (\d[\d,]*) > (\d[\d,]*)")
+_WINDOW = re.compile(r"context(?: (?:length|window|size|limit))?\D{0,40}(\d[\d,]*)")
+LIMIT_FIELDS = ("max_tokens", "max_completion_tokens", "max_output_tokens")
+
+
+def _number(digits: str) -> int:
+    return int(digits.replace(",", ""))
+
+
+def asked_output(body: Mapping[str, object]) -> int | None:
+    """The output limit a request in any of the three protocols sets."""
+    return next((value for name in LIMIT_FIELDS if type(value := body.get(name)) is int), None)
+
+
+def output_room(message: str, asked: int | None) -> int | None:
+    """The output tokens that still fit beside the prompt, from a provider's refusal.
+
+    Many servers add the prompt and the requested output limit, and refuse the
+    request when the sum exceeds the context window. They name the window and
+    either the prompt or the sum. None means that the message says no such thing.
+    """
+    text = message.lower()
+    if asked is None:
+        return None
+    if found := _SUM.search(text):
+        prompt, _, window = map(_number, found.groups())
+        return window - prompt
+    if not (found := _WINDOW.search(text)):
+        return None
+    window = _number(found[1])
+    others = [number for number in map(_number, _NUMBER.findall(text)) if number not in (window, asked)]
+    total = max((number for number in others if window < number < window + asked), default=None)
+    if total is not None:
+        return asked - (total - window)
+    prompt = max((number for number in others if window - asked < number < window), default=0)
+    return window - prompt if prompt else None
+
+
+def prompt_too_long(status: int | None, body: object, asked: int | None = None) -> bool:
+    """Whether the conversation itself no longer fits the model.
+
+    Shortening the history helps only then, so an oversized *output* limit
+    (``max_tokens``) and an unrelated status do not count. ``asked`` is the
+    output limit of the request, for providers that count it with the prompt.
+    """
+    if status not in (None, 400, 413, 422):
+        return False
+    kind, message = error_detail(body)
+    room = output_room(message, asked)
+    if room is not None and room < SMALLEST_OUTPUT:
+        return True
+    text = message.lower()
+    return kind in _CONTEXT_CODES or bool(_PROMPT_TOO_LONG.search(text) and not _OUTPUT_LIMIT.search(text))
+
+
+_AMOUNT = re.compile(r"(\d{1,6}(?:\.\d{1,9})?)\s*(milli|ms|h|m|s)", re.IGNORECASE)
+_NAMED_WAIT = re.compile(
+    r"\b(?:retry|try again) (?:in|after) ((?:\d{1,6}(?:\.\d{1,9})?\s*"
+    r"(?:milliseconds?|ms|hours?|h|minutes?|min|m|seconds?|sec|s)(?![a-z])\s*)+)",
+    re.IGNORECASE,
+)
+_UNIT_SECONDS = {"milli": 0.001, "ms": 0.001, "s": 1, "m": 60, "h": 3600}
+
+
+def _provider_reason(error: dict[object, object]) -> str:
+    """The provider's own words, which OpenRouter puts beside a generic message."""
+    metadata = error.get("metadata")
+    raw = metadata.get("raw") if isinstance(metadata, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    try:
+        decoded = json.loads(raw)
+    except ValueError:
+        return "" if raw.lstrip().startswith("<") else raw.strip()[:500]  # Not an HTML error page.
+    if isinstance(decoded, dict):
+        inner = decoded.get("error")
+        source = inner if isinstance(inner, dict) else decoded
+        for value in (source.get("message"), source.get("detail"), inner):
+            if isinstance(value, str) and value:
+                return value[:500]
+    return ""
+
+
+def _wording(error: dict[object, object]) -> str:
+    """The message, also where servers put it that follow another convention."""
+    for key in ("message", "msg", "detail", "title"):  # The last two are RFC 9457 and FastAPI.
+        value = error.get(key)
+        if isinstance(value, list):
+            value = "; ".join(str(item["msg"]) for item in value if isinstance(item, dict) and "msg" in item)
+        if isinstance(value, str) and value:
+            return value[:2000]
+    return ""
 
 
 def error_detail(body: object) -> tuple[str, str]:
@@ -151,8 +274,19 @@ def error_detail(body: object) -> tuple[str, str]:
     if not isinstance(error, dict):
         error = payload
     kind = next((value for key in ("code", "type") if isinstance(value := error.get(key), str) and value), "")
-    message = error.get("message")
-    return kind.lower(), message[:2000] if isinstance(message, str) else ""
+    text = _wording(error)
+    for reason in (_provider_reason(error), error.get("description")):
+        if isinstance(reason, str) and reason and reason not in text:
+            text = f"{text}: {reason[:500]}" if text else reason[:500]
+    return kind.lower(), text
+
+
+def named_wait(message: str) -> float | None:
+    """Seconds from wording such as "try again in 1m30s", for providers without ``Retry-After``."""
+    found = _NAMED_WAIT.search(message)
+    if found is None:
+        return None
+    return sum(float(amount) * _UNIT_SECONDS[unit.lower()] for amount, unit in _AMOUNT.findall(found[1]))
 
 
 def classify(
@@ -171,6 +305,8 @@ def classify(
     # "too many tokens per minute" is a rate limit, not a context overflow.
     if status in (401, 403):
         return "content_policy" if _CONTENT_POLICY.search(text) else "auth"
+    if status == 429 and _allowance_used_up(kind, text):
+        return "billing"
     if status in (402, 429, 529):
         return _STATUS_CLASSES[status]
     for pattern, error_class in _MESSAGE_CLASSES:
@@ -220,12 +356,17 @@ def _classes(values: Iterable[object], name: str) -> frozenset[ErrorClass]:
     return frozenset(result)
 
 
+#: Seconds between attempts at least, whatever the provider names.
+_SHORTEST_WAIT = 5.0
+
+
 @dataclass(frozen=True, slots=True)
 class RetryPolicy:
     """How long to keep resending one request whose provider attempt failed.
 
-    Attempts wait ``delay_seconds`` (± ``jitter`` as a fraction, at least the
-    provider's ``Retry-After``) and stop after ``max_retries`` retries or
+    Attempts wait ``delay_seconds`` (± ``jitter`` as a fraction), or as long as
+    the provider asks for. When that is shorter, each further retry waits twice
+    as long, up to ``delay_seconds``. They stop after ``max_retries`` retries or
     ``max_total_seconds`` of waiting. ``skip_status`` keeps older configs
     working: those statuses are never retried whatever their class.
     """
@@ -299,13 +440,18 @@ class RetryPolicy:
             return False
         return hint == "true" or error_class in self.retry_classes
 
-    def delay(self, retry_after: float | None = None) -> float:
-        base = self.delay_seconds * (1 + self.jitter * (2 * self.random() - 1))
-        return max(0.0, base, retry_after or 0.0)
+    def delay(self, retry_after: float | None = None, retries: int = 0) -> float:
+        """Seconds before the next attempt, after ``retries`` earlier ones."""
+        usual = self.delay_seconds * (1 + self.jitter * (2 * self.random() - 1))
+        if retry_after is None:
+            return usual
+        if retry_after >= usual:
+            return retry_after
+        return min(usual, max(retry_after, _SHORTEST_WAIT) * 2.0 ** min(retries, 10))
 
 
 def describe(error_class: ErrorClass, status: int | None, body: object) -> str:
     """One bounded log line: class, status and the provider's message."""
     _, message = error_detail(body)
     label = f"HTTP {status}" if status is not None else "no HTTP answer"
-    return f"{error_class} ({label}){': ' + ' '.join(message.split())[:200] if message else ''}"
+    return f"{error_class} ({label}){': ' + ' '.join(message.split())[:300] if message else ''}"

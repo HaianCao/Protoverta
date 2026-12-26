@@ -17,7 +17,7 @@ from .context import TokenCount
 from .errors import ConversionError
 
 if TYPE_CHECKING:
-    from .server import GatewayConfig
+    from .gateway_config import GatewayConfig
 
 _SQLITE_MAX = 2**63 - 1
 
@@ -79,11 +79,20 @@ class SharedTokenQuota:
             db.execute(
                 "INSERT OR IGNORE INTO token_policies VALUES (?,?,?)", (storage.scope, self.limit, storage.window)
             )
-            if db.execute("SELECT quota,window FROM token_policies WHERE scope=?", (storage.scope,)).fetchone() != (
-                self.limit,
-                storage.window,
-            ):
-                raise AdmissionPolicyError("Conflicting per-model token quota policy.")
+            quota, window = db.execute(
+                "SELECT quota,window FROM token_policies WHERE scope=?", (storage.scope,)
+            ).fetchone()
+            if (quota, window) != (self.limit, storage.window):
+                if db.execute(
+                    "SELECT 1 FROM token_reservations WHERE scope=? AND (started>? OR active_until>?) LIMIT 1",
+                    (storage.scope, now - window, now),
+                ).fetchone():
+                    raise AdmissionPolicyError("Conflicting per-model token quota policy.")
+                # Nothing counts under the old limit any more: the setting was changed.
+                db.execute(
+                    "UPDATE token_policies SET quota=?,window=? WHERE scope=?",
+                    (self.limit, storage.window, storage.scope),
+                )
             db.execute(
                 "DELETE FROM token_reservations WHERE scope=? AND started<=? AND active_until<=?",
                 (storage.scope, now - storage.window, now),
@@ -101,12 +110,12 @@ class SharedTokenQuota:
         return identifier
 
     def reconcile(self, identifier: str, inputs: int | None = None, outputs: int | None = None) -> None:
-        # Unknown/partial usage must never be interpreted as zero or refunded.
+        # Unknown or partial usage is not counted as zero and gives nothing back.
         storage = self.storage
         with storage._transaction() as db:
             if type(inputs) is int and type(outputs) is int and inputs >= 0 and outputs >= 0:
-                # Saturation is internal admission accounting only. It still
-                # exhausts every permitted quota; never changes response usage.
+                # Only the internal count is capped, which still uses up every permitted quota. The
+                # usage in the response stays as reported.
                 db.execute(
                     "UPDATE token_reservations SET started=?,active_until=0,amount=? WHERE id=? AND scope=?",
                     (storage.clock(), min(_SQLITE_MAX, inputs + outputs), identifier, storage.scope),

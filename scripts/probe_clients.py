@@ -50,7 +50,7 @@ def _probe_codex_goal(
     from codexapter.config import Config, Provider, SecretReference
     from codexapter.launcher import launch
 
-    from protoverta import server
+    from protoverta import gateway_handler, server
 
     provider = Provider(
         "smoke",
@@ -75,7 +75,7 @@ def _probe_codex_goal(
     tool_results = set()
     requests = 0
     real_handler = server.make_handler
-    opener = build_opener(server._RedirectBlocker())
+    opener = build_opener(gateway_handler._RedirectBlocker())
     open_request = diagnostics.wrap_open(opener.open) if diagnostics is not None else opener.open
 
     def observed_open(request, *, timeout):
