@@ -30,6 +30,7 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   an answer it already had. `protoverta.native_answer.AnswerCompleter` adds the parts.
 - Codex no longer rejects a finished answer when the provider reports cache writes but no
   cache reads: `input_tokens_details` always has `cached_tokens`.
+- An account without credit is reported as that, also when the provider answers 401 or 403. It used to be reported as a refused key.
 
 ## [0.5.0] - 2026-12-26
 

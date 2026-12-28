@@ -65,6 +65,10 @@ OPENROUTER_MESSAGES_400 = {
         ),
         (429, {"error": {"message": "Daily limit reached"}}, "billing"),
         (429, {"error": {"message": "Quota exceeded", "code": "insufficient_quota"}}, "billing"),
+        (403, {"error": {"message": "Insufficient balance"}}, "billing"),
+        (403, {"error": {"message": "quota is used up", "code": "insufficient_user_quota"}}, "billing"),
+        (401, {"error": {"message": "用户额度不足, 剩余额度: 0", "type": "new_api_error"}}, "billing"),
+        (403, {"error": {"message": "insufficient permissions"}}, "auth"),
         (
             429,
             {"error": {"message": "Limit on tokens per day (TPD) reached. Please try again in 7m12s."}},

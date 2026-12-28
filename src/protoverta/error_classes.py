@@ -132,6 +132,11 @@ _STATUS_CLASSES: dict[int, ErrorClass] = {
 }
 
 
+# Many gateways refuse an account without credit with 401 or 403, as they refuse a wrong key.
+_NO_CREDIT = re.compile(
+    r"insufficient[ _](\w+[ _]){0,2}(credit|quota|balance|funds)|out of credit|额度不足|余额不足", re.IGNORECASE
+)
+
 # A used-up allowance answers 429 like a short burst limit, but waiting a minute
 # does not help. When the provider names a wait itself, that wait counts.
 _LONG_QUOTA = re.compile(r"\b(per[- _]?(day|week|month)|daily|weekly|monthly)\b")
@@ -356,6 +361,8 @@ def classify(
     # Statuses whose meaning is unambiguous win over message wording: a 429
     # "too many tokens per minute" is a rate limit, not a context overflow.
     if status in (401, 403):
+        if _NO_CREDIT.search(kind) or _NO_CREDIT.search(text):
+            return "billing"
         return "content_policy" if _CONTENT_POLICY.search(text) else "auth"
     if status == 429 and _allowance_used_up(kind, text):
         return "billing"
