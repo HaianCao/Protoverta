@@ -523,7 +523,8 @@ def open_with_policy(
         key=key,
         earlier=earlier,
     )
-    if earlier is not None and earlier.adapted is not None:
+    # The model may have moved to another API meanwhile, for which the request was converted anew.
+    if earlier is not None and earlier.adapted is not None and earlier.adapted.adapter.protocol == protocol:
         adapted = earlier.adapted
         adapted.apply_to(request)
     run.adapted = adapted

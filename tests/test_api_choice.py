@@ -214,17 +214,17 @@ def provider(serve):
 TOOL = {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}
 
 
-def ask(url, token, client, model="m"):
+def ask(url, token, client, model="m", text="ping"):
     body = {"model": model, "stream": True}
     if client == "messages":
         body |= {
             "max_tokens": 100,
-            "messages": [{"role": "user", "content": "ping"}],
+            "messages": [{"role": "user", "content": text}],
             "tools": [{"name": "Read", "input_schema": TOOL}],
         }
     else:
         body |= {
-            "input": [{"role": "user", "content": [{"type": "input_text", "text": "ping"}]}],
+            "input": [{"role": "user", "content": [{"type": "input_text", "text": text}]}],
             "tools": [{"type": "function", "name": "read", "parameters": TOOL}],
         }
     connection = HTTPConnection(url.removeprefix("http://").split("/")[0], timeout=20)
@@ -379,6 +379,30 @@ def test_the_key_is_sent_the_way_the_other_api_expects():
     assert config_for_api(config, Protocol.MESSAGES, Protocol.CHAT).auth_style == "bearer"
     config = replace(config, upstream_protocol=Protocol.CHAT)
     assert config_for_api(config, Protocol.RESPONSES, Protocol.RESPONSES).auth_style == "x-api-key"
+
+
+@pytest.mark.parametrize("client", ["messages", "responses"])
+def test_a_request_that_waited_is_converted_again_after_the_api_changed(client):
+    """One request waits for a rate limit while another one finds the model's API."""
+    busy = [True]
+
+    def serve(api, body):
+        if api == client:
+            return (429, "slow down") if busy.pop() else (400, KILO.format(client, "chat_completions"))
+        return None if body.get("messages") and "stream_options" in body else (400, "not a chat request")
+
+    policy = RetryPolicy(delay_seconds=6, jitter=0)
+    with (
+        provider(serve) as (base, seen),
+        gateway(base, client, client, cli_notices=True, retry_policy=policy) as url,
+    ):
+        waiting = ask(url, "token", client, text="first")
+        busy.append(False)
+        assert "PONG" in ask(url, "token", client, text="second")[1]
+        answered = ask(url, "token", client, text="first")
+    assert "PONG" not in waiting[1]
+    assert "PONG" in answered[1], answered
+    assert [api for api, _ in seen] == [client, client, "chat", "chat"]
 
 
 def test_leaving_out_options_does_not_answer_a_refused_api():
