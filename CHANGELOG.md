@@ -13,6 +13,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   and remembers it for the model.
 
 ### Fixed
+- An answer ends about 0.1 seconds sooner: the gateway no longer waits for a helper thread
+  before it closes the connection.
 - A conversation goes on after switching to a provider that refuses the call IDs, blank
   text or system messages in its history: they are replaced or left out once refused.
 - A refusal that says the model is not offered through the API in use is reported at
