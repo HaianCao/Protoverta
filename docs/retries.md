@@ -43,3 +43,9 @@ A provider may also answer every request that has a picture with a server error,
 An output limit that is too high is lowered instead: from then on when the provider names its maximum, and for one request when prompt and output together exceed the context window. When less than 2,048 tokens would be left for the answer, the client is told that the conversation is too long, so that it compacts.
 
 Refused keys, used-up allowances, unknown models and conversations that are too long are never handled this way. The option is off by default because it changes requests; the launchers turn it on.
+
+## Models offered through another API
+
+A provider may have several APIs and serve a model through only some of them. When its refusal says so, for example "This model does not support the messages API, please use any of: chat_completions", the gateway converts the request for an API the model has, sends it there and uses that API for the model until the gateway stops. If no other API works, the client gets the first refusal, without a wait.
+
+This is part of `adapt_requests` and applies to Messages and Responses clients. It is off with a capability registry, provider profiles or `openrouter_provider`, because those are checked for one exact API.

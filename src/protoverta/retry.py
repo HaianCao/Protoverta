@@ -20,7 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 from .cli_notices import MOST_NOTICES, SHORTEST_NOTICE, ClientWait, wait_message
-from .error_classes import ErrorClass, RetryPolicy, classify, describe, named_wait
+from .error_classes import ErrorClass, RetryPolicy, classify, describe, named_wait, other_apis
 from .resources import ClientDisconnected, DeadlineExceeded, NoAnswer
 from .sse import SSEParser
 
@@ -446,6 +446,15 @@ def _final_error(exc: HTTPError, body: bytes, *, retried_here: bool = True) -> H
     return HTTPError(exc.url, exc.code, exc.msg, headers, io.BytesIO(body))
 
 
+class ApiRefused(Exception):
+    """The provider serves this model only through other APIs."""
+
+    def __init__(self, error: HTTPError, reason: str, apis: tuple[str, ...]) -> None:
+        super().__init__(reason)
+        self.error = error
+        self.apis = apis
+
+
 def _is_local(exc: BaseException) -> bool:
     """Whether a time limit or the client ended the attempt, and not the provider."""
     cause = getattr(exc, "reason", exc)
@@ -467,6 +476,7 @@ def open_with_policy(
     adapted: AdaptedRequest | None = None,
     client: str | None = None,
     key: Callable[[], str] | None = None,
+    other_api: bool = False,
 ) -> tuple[Any, str | None]:
     """Send ``request``, waiting and resending while the failure class is retryable.
 
@@ -478,6 +488,8 @@ def open_with_policy(
     deadlines and client disconnects are never retried. With ``adapted``,
     a request the provider refuses as invalid is resent without its optional parts.
     ``client`` and ``key`` let the client show the waits, see :class:`RetryRun`.
+    With ``other_api``, a model the provider serves only through another API
+    raises :class:`ApiRefused`.
     """
     asked_again = False
     response: Any = None
@@ -563,6 +575,8 @@ def open_with_policy(
             except (OSError, ValueError, HTTPException):
                 body = b""
             exc.close()
+            if other_api and (apis := other_apis(exc.code, body, protocol)):
+                raise ApiRefused(_final_error(exc, body), describe("invalid_request", exc.code, body), apis) from None
             if adapt(exc.code, body):
                 return False
             error_class = classify(exc.code, body)

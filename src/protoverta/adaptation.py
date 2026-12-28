@@ -43,7 +43,15 @@ from urllib.request import Request
 
 from .cli_requests import claude_blocks, note_block
 from .core import Protocol
-from .error_classes import LIMIT_FIELDS, SMALLEST_OUTPUT, asked_output, classify, error_detail, output_room
+from .error_classes import (
+    LIMIT_FIELDS,
+    SMALLEST_OUTPUT,
+    asked_output,
+    classify,
+    error_detail,
+    other_apis,
+    output_room,
+)
 from .json_shapes import as_json, dicts, text_or_empty
 from .tool_order import order_tool_results
 
@@ -719,6 +727,8 @@ class AdaptedRequest:
             return False
         error_class = classify(status, error)
         if self._decode() is None or error_class in _NOT_ABOUT_THE_REQUEST:
+            return False
+        if other_apis(status, error, self.adapter.protocol.value):
             return False
         if error_class == "model_not_found" and "support" not in message:
             return False

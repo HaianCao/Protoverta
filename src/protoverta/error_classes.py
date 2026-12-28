@@ -141,6 +141,49 @@ _USED_UP = re.compile(rf"\b{_SPENT}\b[^.]*\b{_ALLOWANCE}\b|\b{_ALLOWANCE}\b[^.]*
 _SHORT_LIMIT = re.compile(r"\b(per[- _]?(second|minute|hour)|[rt]p[sm]|concurren\w+)\b")
 
 
+#: The APIs a provider may offer, by protocol name, in the order they are tried.
+_APIS = ("chat", "responses", "messages")
+_API = r"(?:(chat)[ _/-]?completions?|/(responses|messages)\b|\b(responses|messages)[ _-](?:api|endpoint)\b)"
+# Only these words may stand between the verb and the API, so that "does not support
+# images in the messages API" is not read as a statement about the whole API.
+_LINK = (
+    r"(?:[\W_]+(?:support(?:s|ed)?|be|accessible|available|offered|served|usable|used|called|compatible|work"
+    r"|currently|via|with|in|on|by|for|through|using|the|this|v1)\b)*[\W_]*"
+)
+_NOT_THIS_API = re.compile(
+    rf"\bmodel\b.{{0,200}}?(?:\bnot\b|\bcannot\b|n['\u2019]t\b|\bunsupported\b){_LINK}{_API}", re.DOTALL
+)
+_ONLY_THIS_API = re.compile(rf"\bmodel\b.{{0,200}}?\bonly\b{_LINK}{_API}", re.DOTALL)
+_NAMED_API = re.compile(_API)
+_LISTED_API = re.compile(r"\b(?:(chat)[ _/-]?completions?|(responses|messages))\b")
+_LIST = re.compile(r"\b(?:any|one) of\b")
+_API_REFUSAL_STATUS = frozenset({400, 404, 405, 422, 501})
+
+
+def _apis_left(status: int | None, message: str) -> tuple[str, ...]:
+    """The APIs a refusal leaves for its model, best guess first; empty for any other error."""
+    if status not in _API_REFUSAL_STATUS:
+        return ()
+    text = message.lower()
+    if only := _ONLY_THIS_API.search(text):
+        return tuple(filter(None, only.groups()))
+    if not (refused := _NOT_THIS_API.search(text)):
+        return ()
+    name = next(filter(None, refused.groups()))
+    rest = text[refused.end() :]
+    names = _LISTED_API if _LIST.search(rest) else _NAMED_API
+    offered = {next(filter(None, found.groups())) for found in names.finditer(rest)} - {name}
+    return tuple(api for api in _APIS if (api in offered if offered else api != name))
+
+
+def other_apis(status: int | None, body: object, current: str) -> tuple[str, ...]:
+    """The APIs to try instead of ``current`` when a provider serves a model only through others.
+
+    Empty when the error says something else.
+    """
+    return tuple(api for api in _apis_left(status, error_detail(body)[1]) if api != current)
+
+
 def _allowance_used_up(kind: str, text: str) -> bool:
     if kind == "insufficient_quota":
         return True
@@ -309,6 +352,8 @@ def classify(
         return "billing"
     if status in (402, 429, 529):
         return _STATUS_CLASSES[status]
+    if _apis_left(status, message):
+        return "invalid_request"
     for pattern, error_class in _MESSAGE_CLASSES:
         if pattern.search(text):
             return error_class

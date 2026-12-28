@@ -5,6 +5,17 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 0.3.0 were previews (`0.3.0aN`). The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- With `adapt_requests`, a model that the provider serves only through another of its
+  APIs works without a change of settings: the gateway converts the request for that API
+  and remembers it for the model.
+
+### Fixed
+- A refusal that says the model is not offered through the API in use is reported at
+  once instead of after two retries.
+
 ## [0.5.0] - 2026-12-26
 
 Long conversations keep working on providers that support only part of an API, and the

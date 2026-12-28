@@ -1,0 +1,339 @@
+"""A model the provider serves only through another of its APIs."""
+
+import json
+import threading
+from contextlib import contextmanager
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from protoverta.core import Protocol
+from protoverta.error_classes import RetryPolicy, classify, other_apis
+from protoverta.server import GatewayConfig, gateway_session
+
+PATHS = {"/v1/chat/completions": "chat", "/v1/messages": "messages", "/v1/responses": "responses"}
+KILO = "This model does not support the {} API, please use any of: {}"
+
+
+@pytest.mark.parametrize(
+    ("status", "message", "current", "expected"),
+    [
+        (
+            400,
+            "This model does not support the messages API, please use any of: chat_completions",
+            "messages",
+            ("chat",),
+        ),
+        (400, KILO.format("chat_completions", "messages, responses"), "chat", ("responses", "messages")),
+        (404, "This model is only supported in v1/responses and not in v1/chat/completions.", "chat", ("responses",)),
+        (
+            404,
+            "This is not a chat model and thus not supported in the v1/chat/completions endpoint. Did you mean to use v1/completions?",
+            "chat",
+            ("responses", "messages"),
+        ),
+        (
+            400,
+            'model "gpt-5.1-x" is not accessible via the /chat/completions endpoint',
+            "chat",
+            ("responses", "messages"),
+        ),
+        (400, "The model only supports the Responses API.", "chat", ("responses",)),
+        (400, "The model only supports the Responses API.", "responses", ()),
+        (429, "This model does not support the messages API", "messages", ()),
+        (400, "This model does not support images in the messages API", "messages", ()),
+        (
+            400,
+            "This model does not support assistant message prefill. The conversation must end with a user message.",
+            "messages",
+            (),
+        ),
+        (400, "messages: at least one message is required", "messages", ()),
+        (404, "The model x does not exist", "chat", ()),
+        (
+            400,
+            "Function tools with reasoning_effort are not supported in /v1/chat/completions. Use /v1/responses.",
+            "chat",
+            (),
+        ),
+    ],
+)
+def test_wording_of_a_refused_api(status, message, current, expected):
+    body = json.dumps({"error": {"message": message}})
+    assert other_apis(status, body, current) == expected
+    assert other_apis(status, json.dumps({"error": message}), current) == expected
+    if expected:
+        assert classify(status, body) == "invalid_request"
+
+
+def answer(api, text="PONG"):
+    if api == "chat":
+        return [
+            {
+                "id": "c",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "m",
+                "choices": [{"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": None}],
+            },
+            {
+                "id": "c",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "m",
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+            },
+        ]
+    if api == "messages":
+        return [
+            {
+                "type": "message_start",
+                "message": {
+                    "id": "m",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "m",
+                    "content": [],
+                    "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": {"input_tokens": 3, "output_tokens": 0},
+                },
+            },
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}},
+            {"type": "content_block_stop", "index": 0},
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                "usage": {"output_tokens": 1},
+            },
+            {"type": "message_stop"},
+        ]
+    item = {
+        "id": "i",
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": text, "annotations": []}],
+    }
+    response = {
+        "id": "r",
+        "object": "response",
+        "created_at": 1,
+        "status": "in_progress",
+        "model": "m",
+        "output": [],
+        "error": None,
+        "incomplete_details": None,
+        "usage": None,
+    }
+    done = {
+        **response,
+        "status": "completed",
+        "output": [item],
+        "usage": {"input_tokens": 3, "output_tokens": 1, "total_tokens": 4},
+    }
+    events = [
+        {"type": "response.created", "response": response},
+        {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {**item, "status": "in_progress", "content": []},
+        },
+        {
+            "type": "response.content_part.added",
+            "item_id": "i",
+            "output_index": 0,
+            "content_index": 0,
+            "part": {"type": "output_text", "text": "", "annotations": []},
+        },
+        {"type": "response.output_text.delta", "item_id": "i", "output_index": 0, "content_index": 0, "delta": text},
+        {"type": "response.output_text.done", "item_id": "i", "output_index": 0, "content_index": 0, "text": text},
+        {
+            "type": "response.content_part.done",
+            "item_id": "i",
+            "output_index": 0,
+            "content_index": 0,
+            "part": item["content"][0],
+        },
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {"type": "response.completed", "response": done},
+    ]
+    return [{**event, "sequence_number": number} for number, event in enumerate(events)]
+
+
+@contextmanager
+def provider(serve):
+    """A provider; ``serve(api, body)`` returns an error ``(status, message)`` or None for an answer."""
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            api = PATHS[self.path]
+            seen.append((api, body))
+            error = serve(api, body)
+            if error is None:
+                sent = "".join(
+                    f"event: {e.get('type', 'message')}\ndata: {json.dumps(e)}\n\n"
+                    if api != "chat"
+                    else f"data: {json.dumps(e)}\n\n"
+                    for e in answer(api)
+                )
+                raw, kind, status = (
+                    (sent + ("data: [DONE]\n\n" if api == "chat" else "")).encode(),
+                    "text/event-stream",
+                    200,
+                )
+            else:
+                status, message = error
+                raw, kind = json.dumps({"error": message}).encode(), "application/json"
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/v1", seen
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+TOOL = {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}
+
+
+def ask(url, token, client, model="m"):
+    body = {"model": model, "stream": True}
+    if client == "messages":
+        body |= {
+            "max_tokens": 100,
+            "messages": [{"role": "user", "content": "ping"}],
+            "tools": [{"name": "Read", "input_schema": TOOL}],
+        }
+    else:
+        body |= {
+            "input": [{"role": "user", "content": [{"type": "input_text", "text": "ping"}]}],
+            "tools": [{"type": "function", "name": "read", "parameters": TOOL}],
+        }
+    connection = HTTPConnection(url.removeprefix("http://").split("/")[0], timeout=20)
+    connection.request(
+        "POST",
+        f"/v1/{client}",
+        json.dumps(body),
+        {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    response = connection.getresponse()
+    result = response.status, response.read().decode()
+    connection.close()
+    return result
+
+
+@contextmanager
+def gateway(base, upstream, client, log=None, **options):
+    translated = upstream != client
+    defaults = {
+        "client_profile": ("claude" if client == "messages" else "codex") if translated else "strict",
+        "messages_usage_policy": "deferred" if translated else "strict",
+        "reasoning_output": "omit" if translated else "reject",
+        "adapt_requests": True,
+        "retry_policy": RetryPolicy(),
+        "retry_log": log,
+        "default_max_output_tokens": 4096,
+    }
+    with gateway_session(GatewayConfig(Protocol(upstream), base, "key", "token", **{**defaults, **options})) as session:
+        yield getattr(session, "url", session)
+
+
+ROUTES = [
+    (client, upstream, only)
+    for client in ("messages", "responses")
+    for upstream in PATHS.values()
+    for only in PATHS.values()
+    if only != upstream
+]
+
+
+@pytest.mark.parametrize(("client", "upstream", "only"), ROUTES)
+def test_the_request_goes_to_the_api_the_model_has_and_stays_there(client, upstream, only):
+    names = {"chat": "chat_completions"}
+
+    def serve(api, body):
+        return None if api == only else (400, KILO.format(names.get(api, api), names.get(only, only)))
+
+    log = []
+    with provider(serve) as (base, seen), gateway(base, upstream, client, log.append) as url:
+        for _ in range(2):
+            status, text = ask(url, "token", client)
+            assert status == 200, text
+            assert "PONG" in text
+    assert [api for api, _ in seen] == [upstream, only, only]
+    assert all(body["tools"] for _, body in seen)
+    assert log == [f"changed API: the provider does not serve m through {upstream}; using {only}"]
+
+
+def test_other_models_keep_the_configured_api():
+    def serve(api, body):
+        return (
+            (400, KILO.format("messages", "chat_completions")) if api == "messages" and body["model"] == "m" else None
+        )
+
+    with provider(serve) as (base, seen), gateway(base, "messages", "messages") as url:
+        for model in ("m", "other", "m"):
+            assert ask(url, "token", "messages", model)[0] == 200
+    assert [api for api, _ in seen] == ["messages", "chat", "messages", "chat"]
+
+
+def test_an_api_the_provider_lacks_is_passed_over():
+    def serve(api, body):
+        return {
+            "chat": (400, "This model is not supported in the v1/chat/completions endpoint"),
+            "responses": (404, "not found"),
+        }.get(api)
+
+    with provider(serve) as (base, seen), gateway(base, "chat", "messages") as url:
+        for _ in range(2):
+            assert ask(url, "token", "messages")[0] == 200
+    assert [api for api, _ in seen] == ["chat", "responses", "messages", "messages"]
+
+
+@pytest.mark.parametrize("instead", [(404, "not found"), (400, KILO.format("chat_completions", "messages"))])
+def test_without_a_working_api_the_first_refusal_is_reported_at_once(instead):
+    def serve(api, body):
+        return (400, KILO.format("messages", "chat_completions")) if api == "messages" else instead
+
+    log = []
+    with provider(serve) as (base, seen), gateway(base, "messages", "messages", log.append) as url:
+        for _ in range(2):
+            status, text = ask(url, "token", "messages")
+            assert status == 400
+            assert "does not support the messages API" in text
+    assert [api for api, _ in seen] == ["messages", "chat"] * 2
+    assert len([line for line in log if line.startswith("not retried: ")]) == 2
+
+
+def test_a_failure_of_the_new_api_is_reported_as_it_is():
+    def serve(api, body):
+        return (400, KILO.format("messages", "chat_completions")) if api == "messages" else (401, "wrong secret")
+
+    with provider(serve) as (base, seen), gateway(base, "messages", "messages") as url:
+        status, text = ask(url, "token", "messages")
+    assert (status, "wrong secret" in text) == (401, True)
+    assert [api for api, _ in seen] == ["messages", "chat"]
+
+
+def test_the_api_is_kept_without_adaptation_but_the_refusal_is_not_repeated():
+    def serve(api, body):
+        return 400, KILO.format("messages", "chat_completions")
+
+    with provider(serve) as (base, seen), gateway(base, "messages", "messages", adapt_requests=False) as url:
+        assert ask(url, "token", "messages")[0] == 400
+    assert [api for api, _ in seen] == ["messages"]
