@@ -3,12 +3,14 @@
 import json
 import threading
 from contextlib import contextmanager
+from dataclasses import replace
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from protoverta.adaptation import RequestAdapter
+from protoverta.api_choice import config_for_api
 from protoverta.core import Protocol
 from protoverta.error_classes import RetryPolicy, classify, other_apis
 from protoverta.server import GatewayConfig, gateway_session
@@ -368,6 +370,15 @@ def test_the_words_count_whatever_the_status(status):
     ):
         assert ask(url, "token", "messages")[0] == 200
     assert [api for api, _ in seen] == ["messages", "chat"]
+
+
+def test_the_key_is_sent_the_way_the_other_api_expects():
+    config = GatewayConfig(
+        Protocol.MESSAGES, "https://x.test/v1", "k", "t", auth_style="x-api-key", adapt_requests=True
+    )
+    assert config_for_api(config, Protocol.MESSAGES, Protocol.CHAT).auth_style == "bearer"
+    config = replace(config, upstream_protocol=Protocol.CHAT)
+    assert config_for_api(config, Protocol.RESPONSES, Protocol.RESPONSES).auth_style == "x-api-key"
 
 
 def test_leaving_out_options_does_not_answer_a_refused_api():

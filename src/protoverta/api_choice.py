@@ -35,6 +35,12 @@ def config_for_api(config: GatewayConfig, client: Protocol, upstream: Protocol) 
     return replace(
         config,
         upstream_protocol=upstream,
+        # Only the Messages API takes the key in its own header.
+        auth_style=(
+            "bearer"
+            if config.upstream_protocol == Protocol.MESSAGES and upstream != Protocol.MESSAGES
+            else config.auth_style
+        ),
         client_profile=("claude" if client == Protocol.MESSAGES else "codex") if translated else "strict",
         tool_names="alias" if translated else "reject",
         namespace_tools="flatten" if translated and client == Protocol.RESPONSES else "reject",
