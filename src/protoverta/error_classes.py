@@ -143,31 +143,35 @@ _SHORT_LIMIT = re.compile(r"\b(per[- _]?(second|minute|hour)|[rt]p[sm]|concurren
 
 #: The APIs a provider may offer, by protocol name, in the order they are tried.
 _APIS = ("chat", "responses", "messages")
-_API = r"(?:(chat)[ _/-]?completions?|/(responses|messages)\b|\b(responses|messages)[ _-](?:api|endpoint)\b)"
-# Only these words may stand between the verb and the API, so that "does not support
-# images in the messages API" is not read as a statement about the whole API.
+_API = r"(?:(chat)[ _/-]?completions?\b|/(responses|messages)\b|\b(responses|messages)[ _-](?:api|endpoint)\b)"
+_NEGATION = r"(?:\bnot\b|\bcannot\b|n['\u2019]t\b|\bunsupported\b)"
+# Only these words may stand between the negation, the API and the model, so that "does not
+# support images in the messages API" is not read as a statement about the whole API.
 _LINK = (
     r"(?:[\W_]+(?:support(?:s|ed)?|be|accessible|available|offered|served|usable|used|called|compatible|work"
-    r"|currently|via|with|in|on|by|for|through|using|the|this|v1)\b)*[\W_]*"
+    r"|currently|via|with|in|on|by|for|through|using|the|this|your|requested|selected|specified|v1)\b)*[\W_]*"
 )
-_NOT_THIS_API = re.compile(
-    rf"\bmodel\b.{{0,200}}?(?:\bnot\b|\bcannot\b|n['\u2019]t\b|\bunsupported\b){_LINK}{_API}", re.DOTALL
+_WHOLE_API = r"(?![\W_]+(?:with|when|while|if|using|that)\b)"
+_REFUSED_API = (
+    re.compile(rf"\bmodel\b.{{0,200}}?{_NEGATION}{_LINK}{_API}{_WHOLE_API}", re.DOTALL),
+    re.compile(
+        rf"{_API}(?:[\W_]+(?:api|endpoint|operation|is|are|does|do|was)\b)*[\W_]*{_NEGATION}{_LINK}\bmodel\b", re.DOTALL
+    ),
 )
-_ONLY_THIS_API = re.compile(rf"\bmodel\b.{{0,200}}?\bonly\b{_LINK}{_API}", re.DOTALL)
+_ONLY_API = re.compile(rf"\bmodel\b.{{0,200}}?\bonly\b{_LINK}{_API}{_WHOLE_API}", re.DOTALL)
 _NAMED_API = re.compile(_API)
+_NEVER_ABOUT_THE_API = frozenset({401, 402, 408, 429, 529})
 _LISTED_API = re.compile(r"\b(?:(chat)[ _/-]?completions?|(responses|messages))\b")
 _LIST = re.compile(r"\b(?:any|one) of\b")
-_API_REFUSAL_STATUS = frozenset({400, 404, 405, 422, 501})
 
 
-def _apis_left(status: int | None, message: str) -> tuple[str, ...]:
+def _apis_left(message: str) -> tuple[str, ...]:
     """The APIs a refusal leaves for its model, best guess first; empty for any other error."""
-    if status not in _API_REFUSAL_STATUS:
-        return ()
     text = message.lower()
-    if only := _ONLY_THIS_API.search(text):
+    if only := _ONLY_API.search(text):
         return tuple(filter(None, only.groups()))
-    if not (refused := _NOT_THIS_API.search(text)):
+    refused = next(filter(None, (pattern.search(text) for pattern in _REFUSED_API)), None)
+    if refused is None:
         return ()
     name = next(filter(None, refused.groups()))
     rest = text[refused.end() :]
@@ -179,9 +183,12 @@ def _apis_left(status: int | None, message: str) -> tuple[str, ...]:
 def other_apis(status: int | None, body: object, current: str) -> tuple[str, ...]:
     """The APIs to try instead of ``current`` when a provider serves a model only through others.
 
-    Empty when the error says something else.
+    Empty when the error says something else. The wording decides, because providers
+    send it with many statuses; ``status`` is None for an error inside a stream.
     """
-    return tuple(api for api in _apis_left(status, error_detail(body)[1]) if api != current)
+    if status in _NEVER_ABOUT_THE_API:
+        return ()
+    return tuple(api for api in _apis_left(error_detail(body)[1]) if api != current)
 
 
 def _allowance_used_up(kind: str, text: str) -> bool:
@@ -344,6 +351,8 @@ def classify(
         return "network"
     kind, message = error_detail(body)
     text = message.lower()
+    if status not in _NEVER_ABOUT_THE_API and _apis_left(message):
+        return "invalid_request"
     # Statuses whose meaning is unambiguous win over message wording: a 429
     # "too many tokens per minute" is a rate limit, not a context overflow.
     if status in (401, 403):
@@ -352,8 +361,6 @@ def classify(
         return "billing"
     if status in (402, 429, 529):
         return _STATUS_CLASSES[status]
-    if _apis_left(status, message):
-        return "invalid_request"
     for pattern, error_class in _MESSAGE_CLASSES:
         if pattern.search(text):
             return error_class

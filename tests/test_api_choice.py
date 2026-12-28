@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from protoverta.adaptation import RequestAdapter
 from protoverta.core import Protocol
 from protoverta.error_classes import RetryPolicy, classify, other_apis
 from protoverta.server import GatewayConfig, gateway_session
@@ -337,3 +338,39 @@ def test_the_api_is_kept_without_adaptation_but_the_refusal_is_not_repeated():
     with provider(serve) as (base, seen), gateway(base, "messages", "messages", adapt_requests=False) as url:
         assert ask(url, "token", "messages")[0] == 400
     assert [api for api, _ in seen] == ["messages"]
+
+
+REFUSED = KILO.format("messages", "chat_completions")
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("The model does not support Chat Completions API", ("responses", "messages")),
+        ("/v1/chat/completions is not supported for this model", ("responses", "messages")),
+        ("The chatCompletion operation does not work with the specified model, x.", ("responses", "messages")),
+        ("The Chat Completions API is not available for model `x`. Use the Responses API instead.", ("responses",)),
+        ("The model does not support chat completions with tools", ()),
+        ("The model does not support chat completions when stream is true", ()),
+        ("Chat completions do not support images for this model", ()),
+        ("chat completions: this model does not support temperature", ()),
+    ],
+)
+def test_more_wordings_of_a_refused_api(message, expected):
+    assert other_apis(400, json.dumps({"error": {"message": message}}), "chat") == expected
+
+
+@pytest.mark.parametrize("status", [400, 403, 404, 405, 422, 500, 501, 503])
+def test_the_words_count_whatever_the_status(status):
+    with (
+        provider(lambda api, body: (status, REFUSED) if api == "messages" else None) as (base, seen),
+        gateway(base, "messages", "messages") as url,
+    ):
+        assert ask(url, "token", "messages")[0] == 200
+    assert [api for api, _ in seen] == ["messages", "chat"]
+
+
+def test_leaving_out_options_does_not_answer_a_refused_api():
+    body = {"model": "m", "max_tokens": 9, "metadata": {}, "messages": [{"role": "user", "content": "hi"}]}
+    request = RequestAdapter("messages").start(json.dumps(body).encode())
+    assert not request.refused(400, json.dumps({"error": REFUSED}))
