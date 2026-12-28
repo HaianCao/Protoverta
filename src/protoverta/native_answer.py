@@ -24,9 +24,9 @@ _FINISHED = {"response.completed": "completed", "response.incomplete": "incomple
 
 def _count(value: object) -> int | None:
     """A token count; some servers write whole numbers as ``5.0``."""
-    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0 or value != int(value):
-        return None
-    return int(value)
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return value if type(value) is int and 0 <= value < 2**63 else None
 
 
 def _complete_usage(usage: object) -> dict[str, Any] | None:

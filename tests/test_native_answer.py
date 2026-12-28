@@ -100,6 +100,9 @@ def replaced(name, value):
             {"usage": {k: USAGE[k] for k in USAGE if k != "input_tokens_details"}},
         ),
         (replaced("output_tokens", None), {"usage": None}),
+        (replaced("output_tokens", float("inf")), {"usage": None}),
+        (replaced("output_tokens", float("nan")), {"usage": None}),
+        (replaced("total_tokens", 10**400), {"usage": USAGE}),
         (lambda response: {**response, "usage": "unknown"}, {"usage": None}),
     ],
 )
@@ -200,3 +203,30 @@ def test_unreadable_events_are_passed_on(data):
     event = SSEEvent("message", data)
     for protocol in ("chat", "messages", "responses"):
         assert AnswerCompleter(protocol).feed(event) == [event]
+
+
+def places(value, path=()):
+    if path:
+        yield path
+    parts = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ()
+    for key, part in parts:
+        yield from places(part, (*path, key))
+
+
+ODD_VALUES = [None, True, -1, 1.5, "", "\ud800", [], {}, [None], float("inf"), float("nan"), 10**400]
+
+
+@pytest.mark.parametrize("events", [responses(), responses(done=False), messages()])
+@pytest.mark.parametrize("odd", ODD_VALUES, ids=repr)
+def test_no_value_in_any_field_breaks_the_completion(events, odd):
+    protocol = "messages" if events[0]["type"] == "message_start" else "responses"
+    for path in places(events):
+        damaged = json.loads(json.dumps(events))
+        holder = damaged
+        for key in path[:-1]:
+            holder = holder[key]
+        holder[path[-1]] = odd
+        completer = AnswerCompleter(protocol)
+        for original, body in zip(events, damaged, strict=True):
+            for event in completer.feed(SSEEvent(original["type"], json.dumps(body))):
+                encode_sse(event.event, event.data)
