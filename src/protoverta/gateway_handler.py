@@ -295,6 +295,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
     _body: bytes | None = None
     #: The refusal of the model's API, and its request; the client gets it when no other API works.
     _api_refusal: tuple[ApiRefused, PreparedRequest] | None = None
+    #: The last API that refused the key, and that refusal.
+    _api_denial: tuple[ApiRefused, PreparedRequest] | None = None
     _apis_tried: frozenset[Protocol] = frozenset()
     _apis_left: tuple[Protocol, ...] = ()
 
@@ -462,7 +464,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self._context_headers = {}
         self._response_started = self._body_read = False
         self.session = type(self).session
-        self._body = self._api_refusal = None
+        self._body = self._api_refusal = self._api_denial = None
         self._apis_tried, self._apis_left = frozenset(), ()
 
     def _correlate(self) -> None:
@@ -787,6 +789,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         base = type(self).session
         model, api = refused.outbound.get("model"), refused.config.upstream_protocol
         self._apis_tried |= {api}
+        if not refusal.apis and refusal.error.code in (401, 403):
+            self._api_denial = (refusal, refused)
         if refusal.apis:
             self._apis_left = tuple(map(Protocol, refusal.apis))
             self._api_refusal = self._api_refusal or (refusal, refused)
@@ -811,6 +815,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return prepared, data
         base.model_apis.forget(model)
         return None
+
+    def _reported_refusal(self, last: ApiRefused, refused: PreparedRequest) -> tuple[ApiRefused, PreparedRequest]:
+        """The refusal that tells the user most when the model has no usable API."""
+        denial = self._api_denial
+        # The provider named the only API of the model, so a refused key there is the real problem.
+        if denial is not None and self._apis_left == (denial[1].config.upstream_protocol,):
+            return denial
+        return self._api_refusal or (last, refused)
 
     def _exchange(self, query: str, prepared: PreparedRequest, data: bytes) -> None:
         """Send the prepared request upstream and relay the response or failure."""
@@ -853,7 +865,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             except ApiRefused as exc:
                 changed = self._change_api(exc, prepared, query)
                 if changed is None:
-                    refusal, refused = self._api_refusal or (exc, prepared)
+                    refusal, refused = self._reported_refusal(exc, prepared)
                     self.session.note(f"not retried: {refusal}")
                     self._upstream_refused(refusal.error, refused)
             except HTTPError as exc:

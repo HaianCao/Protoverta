@@ -46,6 +46,6 @@ Refused keys, used-up allowances, unknown models and conversations that are too 
 
 ## Models offered through another API
 
-A provider may have several APIs and serve a model through only some of them. When its refusal says so, for example "This model does not support the messages API, please use any of: chat_completions", the gateway converts the request for an API the model has, sends it there and uses that API for the model until the gateway stops. If no other API works, the client gets the first refusal, without a wait.
+A provider may have several APIs and serve a model through only some of them. When its refusal says so, for example "This model does not support the messages API, please use any of: chat_completions", the gateway converts the request for an API the model has, sends it there and uses that API for the model until the gateway stops. If no other API works, the client gets the first refusal, without a wait. When the provider names the only API of the model and refuses the key there, the client gets that reason instead.
 
 This is part of `adapt_requests` and applies to Messages and Responses clients. It is off with a capability registry, provider profiles or `openrouter_provider`, because those are checked for one exact API.

@@ -355,6 +355,7 @@ def test_the_api_is_kept_without_adaptation_but_the_refusal_is_not_repeated():
 
 
 REFUSED = KILO.format("messages", "chat_completions")
+UNNAMED = "This model does not support the messages API"
 
 
 @pytest.mark.parametrize(
@@ -387,12 +388,40 @@ def test_the_words_count_whatever_the_status(status):
 @pytest.mark.parametrize("status", [307, 401, 403, 404, 405])
 def test_an_api_that_does_not_take_the_request_never_hides_the_first_refusal(status):
     with (
-        provider(lambda api, body: (400, REFUSED) if api == "messages" else (status, "no")) as (base, _),
+        provider(lambda api, body: (400, UNNAMED) if api == "messages" else (status, "no")) as (base, _),
         gateway(base, "messages", "messages") as url,
     ):
         code, text = ask(url, "token", "messages")
     assert code == 400
     assert "does not support the messages API" in text
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_key_at_the_only_api_of_a_model_is_the_reason_given(status):
+    """Otherwise the user would look for another API instead of a plan that includes the model."""
+    denied = (status, "This model needs a paid plan")
+    log = []
+    with (
+        provider(lambda api, body: (400, REFUSED) if api == "messages" else denied) as (base, seen),
+        gateway(base, "messages", "messages", log.append) as url,
+    ):
+        answers = [ask(url, "token", "messages") for _ in range(2)]
+    assert [(code, "needs a paid plan" in text) for code, text in answers] == [(status, True)] * 2
+    assert [api for api, _ in seen] == ["messages", "chat"] * 2
+    assert ["needs a paid plan" in line for line in log if line.startswith("not retried")] == [True, True]
+
+
+def test_a_refused_key_everywhere_is_reported_as_such():
+    revoked = []
+
+    def serve(api, body):
+        return (401, "This key was revoked") if revoked else (400, REFUSED) if api == "messages" else (402, "no credit")
+
+    with provider(serve) as (base, _), gateway(base, "messages", "messages") as url:
+        assert ask(url, "token", "messages")[0] == 402
+        revoked.append(True)
+        status, text = ask(url, "token", "messages")
+    assert (status, "was revoked" in text) == (401, True)
 
 
 def test_a_refusal_inside_a_stream_changes_the_api():
@@ -469,11 +498,7 @@ def test_an_assumed_api_that_does_not_exist_is_not_kept():
     log = []
 
     def serve(api, body):
-        return (
-            (400, "This model does not support the messages API")
-            if api == "messages"
-            else {"chat": chat[-1:]}.get(api, [None])[0]
-        )
+        return (400, UNNAMED) if api == "messages" else {"chat": chat[-1:]}.get(api, [None])[0]
 
     with provider(serve) as (base, seen), gateway(base, "messages", "messages", log.append) as url:
         assert ask(url, "token", "messages")[0] == 402
@@ -531,7 +556,7 @@ def test_settings_checked_for_one_api_keep_it(exact):
 
 def test_a_web_page_in_place_of_an_api_is_passed_over():
     def serve(api, body):
-        return {"messages": (400, "This model does not support the messages API"), "chat": (200, "<html>")}.get(api)
+        return {"messages": (400, UNNAMED), "chat": (200, "<html>")}.get(api)
 
     with provider(serve) as (base, seen), gateway(base, "messages", "messages") as url:
         assert ask(url, "token", "messages")[0] == 200
