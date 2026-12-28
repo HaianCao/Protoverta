@@ -1,0 +1,175 @@
+"""Fields the coding CLIs require in an answer that stays in their own API."""
+
+import json
+
+import pytest
+
+from protoverta.native_answer import AnswerCompleter
+from protoverta.sse import SSEEvent, SSEParser, encode_sse
+from protoverta.stream_pipe import StreamValidator
+from protoverta.streaming import StreamError
+
+ITEM = {
+    "type": "message",
+    "id": "i",
+    "role": "assistant",
+    "status": "completed",
+    "content": [{"type": "output_text", "text": "Xin chào", "annotations": []}],
+}
+USAGE = {
+    "input_tokens": 9,
+    "output_tokens": 4,
+    "total_tokens": 13,
+    "input_tokens_details": {"cached_tokens": 2},
+    "output_tokens_details": {"reasoning_tokens": 1},
+}
+
+
+def responses(final=None, *, created=True, done=True):
+    base = {"id": "r1", "object": "response", "status": "completed", "output": [ITEM], "usage": USAGE}
+    events = [
+        {"type": "response.created", "response": {**base, "status": "in_progress", "output": []}},
+        {"type": "response.output_item.added", "output_index": 0, "item": {**ITEM, "content": []}},
+        {"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "Xin chào"},
+        {"type": "response.output_item.done", "output_index": 0, "item": ITEM},
+        {"type": "response.completed", "response": base if final is None else final(json.loads(json.dumps(base)))},
+    ]
+    if not done:
+        del events[3]
+    return events if created else events[1:]
+
+
+def messages():
+    return [
+        {"type": "message_start", "message": {"id": "m", "role": "assistant", "content": [], "usage": {}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hi"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}},
+        {"type": "message_stop"},
+    ]
+
+
+def wire(events, *, named=True):
+    return b"".join(encode_sse(event["type"] if named else "message", json.dumps(event)) for event in events)
+
+
+def relayed(protocol, raw, *, tolerant=True):
+    pipe = StreamValidator(protocol, tolerant=tolerant)
+    parser = SSEParser()
+    return [(event.event, json.loads(event.data)) for event in parser.feed(pipe.feed(raw) + pipe.finish())]
+
+
+@pytest.mark.parametrize(("protocol", "events"), [("responses", responses()), ("messages", messages())])
+def test_a_complete_answer_is_not_touched(protocol, events):
+    raw = wire(events)
+    pipe = StreamValidator(protocol, tolerant=True)
+    assert pipe.feed(raw) + pipe.finish() == raw
+
+
+def without(*path):
+    def change(response):
+        holder = response
+        for name in path[:-1]:
+            holder = holder[name]
+        del holder[path[-1]]
+        return response
+
+    return change
+
+
+def replaced(name, value):
+    return lambda response: {**response, "usage": {**USAGE, name: value}}
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (without("id"), {"id": "r1"}),
+        (without("status"), {"status": "completed"}),
+        (without("usage", "total_tokens"), {"usage": USAGE}),
+        (replaced("input_tokens", 9.0), {"usage": USAGE}),
+        (replaced("input_tokens_details", {"cached_tokens": 2.0}), {"usage": USAGE}),
+        (replaced("input_tokens_details", {}), {"usage": {**USAGE, "input_tokens_details": {"cached_tokens": 0}}}),
+        (
+            replaced("output_tokens_details", {"reasoning_tokens": None}),
+            {"usage": {**USAGE, "output_tokens_details": {"reasoning_tokens": 0}}},
+        ),
+        (
+            replaced("input_tokens_details", None),
+            {"usage": {k: USAGE[k] for k in USAGE if k != "input_tokens_details"}},
+        ),
+        (replaced("output_tokens", None), {"usage": None}),
+        (lambda response: {**response, "usage": "unknown"}, {"usage": None}),
+    ],
+)
+def test_the_final_response_gets_what_codex_requires(change, expected):
+    name, body = relayed("responses", wire(responses(change)))[-1]
+    assert name == "response.completed"
+    assert {key: body["response"][key] for key in expected} == expected
+    assert body["response"]["output"] == [ITEM]
+    assert ".0" not in json.dumps(body)
+
+
+def test_a_response_without_any_id_gets_one():
+    events = responses(without("id"), created=False)
+    assert relayed("responses", wire(events))[-1][1]["response"]["id"].startswith("resp_")
+
+
+def test_items_only_in_the_final_response_get_their_own_event():
+    names = [name for name, _ in relayed("responses", wire(responses(done=False)))]
+    assert names[-2:] == ["response.output_item.done", "response.completed"]
+
+
+def test_a_finished_call_is_never_sent_twice():
+    """Some servers number their items differently in the events and in the final response."""
+    call = {"type": "function_call", "call_id": "c", "name": "shell", "arguments": "{}"}
+    completer = AnswerCompleter("responses")
+    done = {"type": "response.output_item.done", "output_index": 5, "item": call}
+    final = {"type": "response.completed", "response": {"id": "r", "status": "completed", "output": [call]}}
+    sent = [e for body in (done, final) for e in completer.feed(SSEEvent(body["type"], json.dumps(body)))]
+    assert [event.event for event in sent] == ["response.output_item.done", "response.completed"]
+
+
+@pytest.mark.parametrize("number", [0, None, -1])
+def test_sequence_numbers_do_not_matter_to_a_cli(number):
+    raw = wire([{**event, "sequence_number": number} for event in responses()])
+    assert relayed("responses", raw)[-1][0] == "response.completed"
+    with pytest.raises(StreamError):
+        relayed("responses", raw, tolerant=False)
+
+
+@pytest.mark.parametrize(("protocol", "events"), [("responses", responses()), ("messages", messages())])
+def test_events_get_a_name_and_a_type(protocol, events):
+    kinds = [event["type"] for event in events]
+    assert [name for name, _ in relayed(protocol, wire(events, named=False))] == kinds
+    typeless = b"".join(
+        encode_sse(event["type"], json.dumps({key: event[key] for key in event if key != "type"})) for event in events
+    )
+    assert [body["type"] for _, body in relayed(protocol, typeless)] == kinds
+
+
+def test_a_content_block_without_its_end_gets_one():
+    events = [event for event in messages() if event["type"] != "content_block_stop"]
+    assert [body for _, body in relayed("messages", wire(events))] == messages()
+
+
+def test_the_blank_line_after_the_last_event_may_be_missing():
+    raw = wire(messages())
+    assert relayed("messages", raw[:-1])[-1][0] == "message_stop"
+    assert relayed("messages", raw + wire([{"type": "ping"}]))[-1][0] == "message_stop"
+
+
+def test_an_answer_that_was_cut_off_is_still_a_failure():
+    for events in (messages()[:-1], responses()[:-1]):
+        with pytest.raises(StreamError):
+            relayed("messages" if events[0]["type"] == "message_start" else "responses", wire(events))
+
+
+@pytest.mark.parametrize(
+    "data", ["[DONE]", "not json", "[1]", '{"type": 5}', '{"type": ""}', '{"type": "a\\nb"}', "{}"]
+)
+def test_unreadable_events_are_passed_on(data):
+    event = SSEEvent("message", data)
+    for protocol in ("chat", "messages", "responses"):
+        assert AnswerCompleter(protocol).feed(event) == [event]

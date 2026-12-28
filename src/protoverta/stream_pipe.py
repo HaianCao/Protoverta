@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from .core import ConversionError, Protocol, _check_function_names
 from .json_wire import decode_json
 from .lenient_stream import LenientDecoder, answer_events, json_answer, native_events
+from .native_answer import AnswerCompleter
 from .resources import StreamLimits
 from .sse import SSEEvent, SSEParser, encode_sse
 from .stream_encoder import StreamEncoder
@@ -243,10 +244,15 @@ class StreamTranscoder:
 
 
 class _LifecycleValidator:
-    """Check native stream lifecycle without interpreting feature payloads."""
+    """Check native stream lifecycle without interpreting feature payloads.
 
-    def __init__(self, protocol: Protocol | str) -> None:
+    With ``tolerant``, deviations that no coding CLI minds are accepted: missing or
+    repeated sequence numbers and a missing ``response.created``.
+    """
+
+    def __init__(self, protocol: Protocol | str, *, tolerant: bool = False) -> None:
         self.protocol = Protocol(protocol)
+        self.tolerant = tolerant
         self.started = False
         self.ended = False
         self.sequence = -1
@@ -266,14 +272,14 @@ class _LifecycleValidator:
 
     def _upstream_failure(self, body: dict[str, Any], kind: str | None) -> None:
         if self.protocol == Protocol.RESPONSES:
-            if "sequence_number" in body:
-                sequence = self._index(body, "sequence_number")
-                if sequence <= self.sequence:
-                    raise StreamError("Responses sequence_number did not increase")
-                self.sequence = sequence
+            self._check_sequence(body)
             if kind == "response.failed":
                 response = body.get("response")
-                if not self.started or not isinstance(response, dict) or response.get("status") != "failed":
+                if (
+                    not (self.started or self.tolerant)
+                    or not isinstance(response, dict)
+                    or response.get("status") != "failed"
+                ):
                     raise StreamError("Responses failure event disagrees with lifecycle")
                 self.ended = True
             elif self.upstream_error:
@@ -284,6 +290,14 @@ class _LifecycleValidator:
             # Messages has no epilogue after `error`; Chat may end with [DONE].
             self.ended = self.protocol == Protocol.MESSAGES
         self.upstream_error = True
+
+    def _check_sequence(self, body: dict[str, Any]) -> None:
+        if self.tolerant or "sequence_number" not in body:  # Some compatible servers do not number events.
+            return
+        sequence = self._index(body, "sequence_number")
+        if sequence <= self.sequence:
+            raise StreamError("Responses sequence_number did not increase")
+        self.sequence = sequence
 
     def _index(self, body: dict[str, Any], field: str) -> int:
         value = body.get(field)
@@ -398,11 +412,9 @@ class _LifecycleValidator:
             return
         if not kind.startswith("response."):
             return  # Provider notices such as keepalives and rate limits.
-        if "sequence_number" in body:  # Some compatible servers do not number events.
-            sequence = self._index(body, "sequence_number")
-            if sequence <= self.sequence:
-                raise StreamError("Responses sequence_number did not increase")
-            self.sequence = sequence
+        self._check_sequence(body)
+        if self.tolerant and kind != "response.created":
+            self.started = True
         if kind == "response.created":
             if self.started:
                 raise StreamError("duplicate response.created")
@@ -445,6 +457,9 @@ class StreamValidator:
 
     Unlike cross-protocol decoding, native forwarding can carry thinking,
     multimodal and hosted-tool events without interpreting their contents.
+
+    With ``tolerant``, for the coding CLIs, a whole JSON answer becomes a stream, small
+    deviations are accepted and missing fields are added (:mod:`protoverta.native_answer`).
     """
 
     def __init__(
@@ -455,13 +470,14 @@ class StreamValidator:
         max_stream_items: int = 1024,
         max_tool_argument_bytes: int = 8 * 1024 * 1024,
         event_guard: Callable[[SSEEvent], object] | None = None,
-        whole_answers: bool = False,
+        tolerant: bool = False,
     ) -> None:
         self.parser = SSEParser()
         #: The body of a server that ignored ``stream: true``; None once events were seen.
-        self.plain: bytearray | None = bytearray() if whole_answers else None
+        self.plain: bytearray | None = bytearray() if tolerant else None
         self.reads_whole = False
-        self.decoder = _LifecycleValidator(protocol)
+        self.completer = AnswerCompleter(protocol) if tolerant else None
+        self.decoder = _LifecycleValidator(protocol, tolerant=tolerant)
         self.limits = StreamLimits(max_stream_bytes, max_stream_items, max_tool_argument_bytes)
         self._terminal = b""
         self._closed = False
@@ -487,8 +503,12 @@ class StreamValidator:
 
     def _forward(self, events: Iterable[SSEEvent]) -> bytes:
         output = bytearray()
+        if self.completer is not None:
+            events = [complete for event in events for complete in self.completer.feed(event)]
         for event in events:
             self.limits.observe(event)
+            if self.completer is not None and self.decoder.ended:
+                continue  # Nothing after the end changes the answer.
             self.decoder.feed(event)
             if self.event_guard is not None:
                 try:
@@ -511,6 +531,8 @@ class StreamValidator:
         tail = b""
         if self.plain is not None and self.plain.strip():
             tail = self._forward(native_events(json_answer(bytes(self.plain)), self.decoder.protocol))
+        elif self.completer is not None:
+            tail = self._forward(self.parser.feed(b"\n\n"))  # The last event may lack its blank line.
         try:
             self.parser.finish(strict=True)
         except (UnicodeError, ValueError) as exc:

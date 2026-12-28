@@ -15,6 +15,10 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 ### Fixed
 - A refusal that says the model is not offered through the API in use is reported at
   once instead of after two retries.
+- Codex and Claude Code accept answers in their own API from providers that leave out
+  parts of it: the ID, status or token total of the final response, usage details, event
+  names, sequence numbers, or the end of an item. Codex used to ask up to nine times for
+  an answer it already had. `protoverta.native_answer.AnswerCompleter` adds the parts.
 - Codex no longer rejects a finished answer when the provider reports cache writes but no
   cache reads: `input_tokens_details` always has `cached_tokens`.
 
