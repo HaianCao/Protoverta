@@ -18,6 +18,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   conversation when the provider has the same API as the CLI.
 - An answer ends about 0.1 seconds sooner: the gateway no longer waits for a helper thread
   before it closes the connection.
+- With `adapt_requests`, a broken stream in the client's own API is explained instead of
+  reported as `StreamError`.
 - A conversation goes on after switching to a provider that refuses the call IDs, blank
   text or system messages in its history: they are replaced or left out once refused.
 - A refusal that says the model is not offered through the API in use is reported at

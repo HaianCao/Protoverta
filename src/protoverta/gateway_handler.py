@@ -1178,7 +1178,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             feature = "tool_policy"
             message = str(exc)
         else:
-            explain = config.client_profile != "strict" and type(exc) in (StreamError, EmptyAnswerError)
+            explain = self._tolerant and type(exc) in (StreamError, EmptyAnswerError)
             message = f"upstream stream error: {(str(exc) if explain else '') or type(exc).__name__}"
         code, outcome = _classify_stream_failure(exc, feature)
         if violation:
