@@ -213,6 +213,30 @@ def test_measured_cache_writes_survive_messages_conversion_and_roundtrip(source)
     assert details == {"cached_tokens": 3, "cache_write_tokens": 4}
 
 
+@pytest.mark.parametrize("source", ["chat", "messages"])
+def test_codex_gets_cached_tokens_when_only_cache_writes_are_known(source):
+    """Codex rejects a completed response whose input_tokens_details has no cached_tokens."""
+    if source == "chat":
+        response = chat_refusal(None)
+        response["usage"] = {
+            "prompt_tokens": 9,
+            "completion_tokens": 3,
+            "prompt_tokens_details": {"cache_write_tokens": 4},
+        }
+    else:
+        response = {
+            "model": "m",
+            "role": "assistant",
+            "type": "message",
+            "content": [{"type": "text", "text": "hi"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 5, "output_tokens": 3, "cache_creation_input_tokens": 4},
+        }
+    usage = convert_response(response, source, "responses")["usage"]
+    assert usage["input_tokens"] == 9
+    assert usage["input_tokens_details"] == {"cached_tokens": 0, "cache_write_tokens": 4}
+
+
 def test_unknown_cache_writes_are_not_fabricated_to_satisfy_new_sdk_schema():
     result = convert_response(chat_refusal(None), "chat", "responses")
     assert "cache_write_tokens" not in result["usage"].get("input_tokens_details", {})

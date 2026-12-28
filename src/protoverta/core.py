@@ -206,8 +206,9 @@ def _encode_usage(value: Any, target: Protocol) -> dict[str, Any]:
             usage["completion_tokens_details"] = {"reasoning_tokens": reasoning}
         return usage
     input_details = {}
-    if cached is not None:
-        input_details["cached_tokens"] = cached
+    if cached is not None or creation is not None:
+        # The object is optional, but cached_tokens inside it is not: Codex rejects the response without it.
+        input_details["cached_tokens"] = cached or 0
     if creation is not None:
         input_details["cache_write_tokens"] = creation
     usage = {"input_tokens": inputs, "output_tokens": outputs, "total_tokens": inputs + outputs}

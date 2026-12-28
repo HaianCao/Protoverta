@@ -15,6 +15,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 ### Fixed
 - A refusal that says the model is not offered through the API in use is reported at
   once instead of after two retries.
+- Codex no longer rejects a finished answer when the provider reports cache writes but no
+  cache reads: `input_tokens_details` always has `cached_tokens`.
 
 ## [0.5.0] - 2026-12-26
 
