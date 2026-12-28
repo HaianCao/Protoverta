@@ -2,6 +2,7 @@
 
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from http.client import HTTPConnection
@@ -10,13 +11,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from protoverta.adaptation import RequestAdapter
-from protoverta.api_choice import ModelApis, config_for_api
+from protoverta.api_choice import ModelApis, config_for_api, may_change_api
+from protoverta.capabilities import CapabilityRegistry
 from protoverta.core import Protocol
 from protoverta.error_classes import RetryPolicy, classify, other_apis
 from protoverta.gateway_handler import GatewayHandler
+from protoverta.model_snapshot import ModelSnapshot, SnapshotModel
+from protoverta.provider_profiles import ProviderProfiles
 from protoverta.server import GatewayConfig, gateway_session
 
 PATHS = {"/v1/chat/completions": "chat", "/v1/messages": "messages", "/v1/responses": "responses"}
+COMPACT = "/v1/responses/compact"
 KILO = "This model does not support the {} API, please use any of: {}"
 
 
@@ -179,7 +184,8 @@ def provider(serve):
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            api = PATHS[self.path]
+            path = self.path.partition("?")[0]
+            api = "compact" if path == COMPACT else PATHS[path]
             seen.append((api, body))
             error = serve(api, body)
             if error is None:
@@ -432,6 +438,31 @@ def test_a_request_that_waited_is_converted_again_after_the_api_changed(client):
     assert [api for api, _ in seen] == [client, client, "chat", "chat"]
 
 
+def test_parallel_requests_all_reach_the_api():
+    with (
+        provider(lambda api, body: (400, REFUSED) if api == "messages" else None) as (base, seen),
+        gateway(base, "messages", "messages") as url,
+        ThreadPoolExecutor(8) as pool,
+    ):
+        answers = list(pool.map(lambda n: ask(url, "token", "messages", text=f"n{n}"), range(24)))
+    assert {status for status, _ in answers} == {200}
+    assert sum(api == "chat" for api, _ in seen) == 24
+    assert sum(api == "messages" for api, _ in seen) <= 8
+
+
+def test_a_model_that_moves_back_is_followed():
+    only = ["chat"]
+    names = {"chat": "chat_completions"}
+
+    def serve(api, body):
+        return None if api == only[0] else (400, KILO.format(names.get(api, api), names.get(only[0], only[0])))
+
+    with provider(serve) as (base, seen), gateway(base, "messages", "messages") as url:
+        for only[0] in ("chat", "messages", "responses"):
+            assert ask(url, "token", "messages")[0] == 200
+    assert [api for api, _ in seen] == ["messages", "chat", "chat", "messages", "messages", "responses"]
+
+
 def test_an_assumed_api_that_does_not_exist_is_not_kept():
     """The first request meets a rate limit there, so only the next one learns that it does not exist."""
     chat = [(404, "unknown path"), (402, "no credit left")]
@@ -478,6 +509,26 @@ def test_the_report_names_the_refusal_and_not_the_missing_api():
     assert "does not support the messages API" in failures[0]
 
 
+@pytest.mark.parametrize(
+    "exact",
+    [
+        {"adapt_requests": False},
+        {"capabilities": CapabilityRegistry([])},
+        {"provider_profiles": ProviderProfiles([])},
+        {
+            "upstream_protocol": Protocol.CHAT,
+            "upstream_base_url": "https://openrouter.ai/api/v1",
+            "openrouter_provider": "x",
+        },
+    ],
+)
+def test_settings_checked_for_one_api_keep_it(exact):
+    options = {"upstream_protocol": Protocol.MESSAGES, "upstream_base_url": "https://x.test/v1", "adapt_requests": True}
+    assert may_change_api(GatewayConfig(**options, upstream_api_key="k", inbound_token="t"), Protocol.MESSAGES)
+    config = GatewayConfig(**{**options, **exact}, upstream_api_key="k", inbound_token="t")
+    assert not may_change_api(config, Protocol.MESSAGES)
+
+
 def test_a_web_page_in_place_of_an_api_is_passed_over():
     def serve(api, body):
         return {"messages": (400, "This model does not support the messages API"), "chat": (200, "<html>")}.get(api)
@@ -485,6 +536,66 @@ def test_a_web_page_in_place_of_an_api_is_passed_over():
     with provider(serve) as (base, seen), gateway(base, "messages", "messages") as url:
         assert ask(url, "token", "messages")[0] == 200
     assert [api for api, _ in seen] == ["messages", "chat", "responses"]
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_requests_from_other_clients_keep_their_api(stream):
+    """A Chat client chose its API itself, and gets the refusal as it is."""
+    refusal = KILO.format("chat_completions", "messages")
+    with provider(lambda api, body: (400, refusal)) as (base, seen), gateway(base, "chat", "responses") as url:
+        connection = HTTPConnection(url.removeprefix("http://").split("/")[0], timeout=20)
+        body = {"model": "m", "stream": stream, "messages": [{"role": "user", "content": "ping"}]}
+        connection.request("POST", "/v1/chat/completions", json.dumps(body), {"Authorization": "Bearer token"})
+        assert connection.getresponse().status == 400
+        connection.close()
+    assert [api for api, _ in seen] == ["chat"]
+
+
+def test_compaction_stays_with_the_configured_api():
+    refusal = KILO.format("responses", "chat_completions")
+    with provider(lambda api, body: (400, refusal)) as (base, seen), gateway(base, "responses", "responses") as url:
+        connection = HTTPConnection(url.removeprefix("http://").split("/")[0], timeout=20)
+        body = {"model": "m", "input": [{"role": "user", "content": "ping"}]}
+        connection.request("POST", "/v1/responses/compact", json.dumps(body), {"Authorization": "Bearer token"})
+        assert connection.getresponse().status == 400
+        connection.close()
+    assert [api for api, _ in seen] == ["compact"]
+
+
+def test_the_observer_sees_the_api_that_answered():
+    seen = []
+    with provider(lambda api, body: (400, REFUSED) if api == "messages" else None) as (base, _):
+        config = GatewayConfig(Protocol.MESSAGES, base, "key", "token", adapt_requests=True)
+        with gateway_session(config, observer=seen.append) as session:
+            ask(getattr(session, "url", session), "token", "messages")
+    assert [(item.protocol, item.upstream_protocol, item.outcome) for item in seen] == [("messages", "chat", "success")]
+
+
+@pytest.mark.parametrize("upstream", list(Protocol))
+@pytest.mark.parametrize(("client", "profile"), [(Protocol.MESSAGES, "claude"), (Protocol.RESPONSES, "codex")])
+def test_a_route_is_configured_like_the_launchers_configure_it(client, profile, upstream):
+    base = GatewayConfig(
+        Protocol.MESSAGES,
+        "https://x.test/v1",
+        "k",
+        "t",
+        adapt_requests=True,
+        client_tool_search="function",
+        messages_system_models=("m",),
+        model_snapshot=ModelSnapshot("https://x.test/v1", Protocol.MESSAGES, (SnapshotModel("m", "m"),)),
+    )
+    route = config_for_api(base, client, upstream)
+    translated = client != upstream
+    assert route.model_snapshot is None
+    assert route.messages_system_models == ()
+    assert route.client_profile == (profile if translated else "strict")
+    assert route.tool_names == ("alias" if translated else "reject")
+    assert route.client_tool_search == ("function" if translated else "reject")
+    assert route.namespace_tools == ("flatten" if translated and profile == "codex" else "reject")
+    assert route.messages_usage_policy == ("deferred" if translated else "strict")
+    assert route.reasoning_output == ("omit" if translated else "reject")
+    assert route.public_reasoning == ({client, upstream} == {Protocol.CHAT, Protocol.RESPONSES})
+    assert not may_change_api(base, Protocol.CHAT)
 
 
 def test_a_moderated_request_is_reported_even_through_an_assumed_api():
