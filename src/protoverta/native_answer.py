@@ -14,6 +14,7 @@ import uuid
 from typing import Any
 
 from .core import Protocol
+from .half_characters import HalfCharacters
 from .json_shapes import dicts
 from .sse import SSEEvent
 
@@ -56,6 +57,7 @@ class AnswerCompleter:
 
     def __init__(self, protocol: Protocol | str) -> None:
         self.protocol = Protocol(protocol)
+        self._halves = HalfCharacters()
         self._response_id = ""
         self._items_finished = False
         self._open_blocks: list[object] = []
@@ -69,9 +71,13 @@ class AnswerCompleter:
             return [event]
         if not isinstance(body, dict):
             return [event]
+        changed = False
+        if self._halves.concerns(event.data):
+            received, body = body, self._halves.mend(body)
+            changed = body != received
         named = event.event != "message"
-        changed = not isinstance(body.get("type"), str) and named
-        if changed:
+        if not isinstance(body.get("type"), str) and named:
+            changed = True
             body["type"] = event.event
         kind = body.get("type")
         if not isinstance(kind, str) or not kind.isprintable() or not kind:

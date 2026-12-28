@@ -641,11 +641,17 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 self._use_api(api)
         return payload
 
+    @property
+    def _tolerant(self) -> bool:
+        """Whether the client is a coding CLI, for which small mistakes are repaired instead of refused."""
+        config = self.session.config
+        return config.adapt_requests or config.client_profile != "strict"
+
     def _decode_payload(self, raw: bytes) -> dict[str, Any]:
         try:
             payload = decode_json(raw)
         except ConversionError:
-            if self.session.config.client_profile == "strict":
+            if not self._tolerant:
                 raise
             payload = decode_json(scrub_unicode(raw))
         if not isinstance(payload, dict):
@@ -922,7 +928,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def _answer(self, response: Any, prepared: PreparedRequest) -> None:
         """Relay a complete JSON answer."""
         config, upstream = self.session.config, self.session.config.upstream_protocol
-        result = decode_json(self._read_all(response, "upstream response is too large"))
+        raw = self._read_all(response, "upstream response is too large")
+        try:
+            result = decode_json(raw)
+        except ConversionError:
+            if not self._tolerant:
+                raise
+            result = decode_json(scrub_unicode(raw))
         if not isinstance(result, dict):
             raise ConversionError("upstream returned a non-object JSON response")
         # Diagnostics must never reject a native response.
@@ -1024,7 +1036,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return StreamValidator(
                 self._protocol,
                 event_guard=_guard_resume_event if guarded else None,
-                tolerant=config.adapt_requests or config.client_profile != "strict",
+                tolerant=self._tolerant,
                 max_stream_bytes=config.max_stream_bytes,
                 max_stream_items=config.max_stream_items,
                 max_tool_argument_bytes=config.max_tool_argument_bytes,

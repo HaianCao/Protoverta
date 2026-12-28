@@ -13,6 +13,9 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   and remembers it for the model.
 
 ### Fixed
+- An emoji that a provider cut in half between two events no longer fails the whole answer;
+  the halves are joined. Half an emoji in the history of a CLI no longer blocks the
+  conversation when the provider has the same API as the CLI.
 - An answer ends about 0.1 seconds sooner: the gateway no longer waits for a helper thread
   before it closes the connection.
 - A conversation goes on after switching to a provider that refuses the call IDs, blank

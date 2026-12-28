@@ -25,8 +25,10 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from .chat_compat import call_arguments
+from .cli_requests import scrub_unicode
 from .core import ConversionError, Protocol, _arguments
 from .errors import UnsupportedFeatureError
+from .half_characters import HalfCharacters
 from .json_wire import decode_json
 from .sse import SSEEvent
 from .streaming import (
@@ -86,32 +88,6 @@ def _plain_text(value: Any) -> str:
     return "".join(text for text in texts if isinstance(text, str))
 
 
-class _Halves:
-    """Joins emoji that a server cut in half between two events.
-
-    JavaScript counts an emoji as two characters, so a router that splits text
-    by length leaves half of it in each event, which no UTF-8 encoder accepts.
-    """
-
-    def __init__(self) -> None:
-        self.waiting: dict[tuple[str | int, ...], str] = {}
-
-    def mend(self, value: Any, path: tuple[str | int, ...] = ()) -> Any:
-        if isinstance(value, dict):
-            return {self._text(key, ()): self.mend(item, (*path, key)) for key, item in value.items()}
-        if isinstance(value, list):
-            return [self.mend(item, (*path, index)) for index, item in enumerate(value)]
-        return self._text(value, path) if isinstance(value, str) else value
-
-    def _text(self, text: str, path: tuple[str | int, ...]) -> str:
-        first = self.waiting.pop(path, "")
-        if first and "\udc00" <= text[:1] <= "\udfff":
-            text = first + text
-        if path and "\ud800" <= text[-1:] <= "\udbff":
-            self.waiting[path], text = text[-1], text[:-1]
-        return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
-
-
 def _dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
@@ -158,7 +134,7 @@ class LenientDecoder(StreamDecoder):
         self.requested_model = model
         self.tool_names = frozenset(tool_names)
         self.call_ids = set(used_call_ids)
-        self.halves = _Halves()
+        self.halves = HalfCharacters()
         self.partials: dict[int, _Partial] = {}
         #: Arguments held back: they opened with a quote, so they may be encoded twice.
         self.quoted: dict[int, str] = {}
@@ -706,8 +682,8 @@ def json_answer(raw: bytes) -> dict[str, Any]:
     if raw.lstrip()[:1] == b"<":
         raise UpstreamReportedError("the provider sent a web page instead of an answer")
     try:
-        body = decode_json(raw)
-    except ConversionError as exc:
+        body = decode_json(scrub_unicode(raw))
+    except (ConversionError, ValueError, RecursionError) as exc:
         raise StreamError("the provider sent neither a stream nor valid JSON") from exc
     if not isinstance(body, dict):
         raise StreamError("the provider sent an answer that is not a JSON object")
