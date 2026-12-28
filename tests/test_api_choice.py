@@ -13,6 +13,7 @@ from protoverta.adaptation import RequestAdapter
 from protoverta.api_choice import ModelApis, config_for_api
 from protoverta.core import Protocol
 from protoverta.error_classes import RetryPolicy, classify, other_apis
+from protoverta.gateway_handler import GatewayHandler
 from protoverta.server import GatewayConfig, gateway_session
 
 PATHS = {"/v1/chat/completions": "chat", "/v1/messages": "messages", "/v1/responses": "responses"}
@@ -517,3 +518,18 @@ def test_leaving_out_options_does_not_answer_a_refused_api():
     body = {"model": "m", "max_tokens": 9, "metadata": {}, "messages": [{"role": "user", "content": "hi"}]}
     request = RequestAdapter("messages").start(json.dumps(body).encode())
     assert not request.refused(400, json.dumps({"error": REFUSED}))
+
+
+def test_the_request_body_is_released_when_the_answer_starts(monkeypatch):
+    """A request can be 32 MB, and an answer can take many minutes."""
+    kept = []
+    stream = GatewayHandler._stream
+
+    def watched(self, *args):
+        kept.append(self._body)
+        stream(self, *args)
+
+    monkeypatch.setattr(GatewayHandler, "_stream", watched)
+    with provider(lambda api, body: None) as (base, _), gateway(base, "chat", "messages") as url:
+        assert ask(url, "token", "messages")[0] == 200
+    assert kept == [None]

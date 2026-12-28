@@ -822,6 +822,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         with DisconnectWatch(self.connection, self._budget.cancel):
             try:
                 response, lease = self._open(request, prepared, data, leases)
+                self._body = None  # Accepted: no other API is needed.
                 self.session.model_apis.accepted(prepared.outbound.get("model"), prepared.config.upstream_protocol)
                 with response:
                     self._budget.remaining()
