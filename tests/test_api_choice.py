@@ -196,6 +196,9 @@ def provider(serve):
             else:
                 status, message = error
                 raw, kind = json.dumps({"error": message}).encode(), "application/json"
+                if status == 200:
+                    raw = b"event: error\ndata: " + json.dumps({"type": "error", "error": message}).encode() + b"\n\n"
+                    kind = "text/event-stream"
             self.send_response(status)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(raw)))
@@ -370,6 +373,16 @@ def test_the_words_count_whatever_the_status(status):
     ):
         assert ask(url, "token", "messages")[0] == 200
     assert [api for api, _ in seen] == ["messages", "chat"]
+
+
+def test_a_refusal_inside_a_stream_changes_the_api():
+    def serve(api, body):
+        return (200, {"message": REFUSED}) if api == "messages" else None
+
+    with provider(serve) as (base, seen), gateway(base, "messages", "messages") as url:
+        for _ in range(2):
+            assert ask(url, "token", "messages")[0] == 200
+    assert [api for api, _ in seen] == ["messages", "chat", "chat"]
 
 
 def test_the_key_is_sent_the_way_the_other_api_expects():

@@ -613,6 +613,12 @@ def open_with_policy(
             accept()
             response = PrefixedResponse(response, prefix)
             return True
+        if data and other_api and (apis := other_apis(None, data, protocol)):
+            raise ApiRefused(
+                HTTPError(request.full_url, 400, "Bad Request", Message(), io.BytesIO(data.encode())),
+                describe("invalid_request", None, data),
+                apis,
+            )
         if data and adapt(None, data):
             end_attempt()
             return False
