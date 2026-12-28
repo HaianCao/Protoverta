@@ -37,6 +37,7 @@ import json
 import re
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from typing import Any
 from urllib.request import Request
@@ -300,6 +301,8 @@ def _messages_cache(body: Body) -> None:
 def _known_blocks(blocks: list[Any]) -> list[Any]:
     result: list[Any] = []
     for block in blocks:
+        if isinstance(block, dict) and _kind(block) == "text" and not text_or_empty(block.get("text")).strip():
+            continue  # Some models write blank text before a call, which strict servers refuse.
         if isinstance(block, dict) and _kind(block) not in _KNOWN_BLOCKS:
             result += claude_blocks([block])
             continue
@@ -313,8 +316,13 @@ def _known_blocks(blocks: list[Any]) -> list[Any]:
 
 def _messages_unusual_content(body: Body) -> None:
     for message in _messages(body):
-        if isinstance(message.get("content"), list) and message["content"]:
-            message["content"] = _known_blocks(message["content"]) or [note_block("[Content not available here]")]
+        if message.get("role") == "system":  # Only some models take one inside the conversation.
+            message["role"] = "user"
+        content = message.get("content")
+        if isinstance(content, str) and not content.strip():
+            content = [note_block(content)]
+        if isinstance(content, list) and content:
+            message["content"] = _known_blocks(content) or [note_block("[Content not available here]")]
 
 
 def _messages_format(body: Body) -> None:
@@ -464,12 +472,69 @@ def _leave_out_files(body: Body, protocol: Protocol, kept: frozenset[str]) -> No
             block.update({"type": kind, "text": _NO_PICTURE})
 
 
+# -- Call IDs ----------------------------------------------------------------
+
+#: The IDs that strict servers of each API accept; some Chat servers want exactly nine characters.
+_CALL_ID = {
+    Protocol.CHAT: re.compile(r"[A-Za-z0-9]{9}"),
+    Protocol.MESSAGES: re.compile(r"[A-Za-z0-9_-]{1,64}"),
+    Protocol.RESPONSES: re.compile(r"[A-Za-z0-9_-]{1,64}"),
+}
+
+
+def _call_id_fields(body: Body, protocol: Protocol) -> Iterator[tuple[Body, str, bool]]:
+    """Each place with a call ID, in order, and whether it is the call itself."""
+    if protocol == Protocol.RESPONSES:
+        for item in dicts(body.get("input")):
+            if "call_id" in item:
+                yield item, "call_id", not _kind(item).endswith("_output")
+        return
+    for message in _messages(body):
+        if protocol == Protocol.CHAT:
+            for call in dicts(message.get("tool_calls")):
+                yield call, "id", True
+            if message.get("role") == "tool":
+                yield message, "tool_call_id", False
+            continue
+        for block in _blocks(message):
+            if _kind(block) == "tool_use":
+                yield block, "id", True
+            elif _kind(block) == "tool_result":
+                yield block, "tool_use_id", False
+
+
+def _plain_call_ids(body: Body, protocol: Protocol) -> None:
+    """Replace unusual or repeated call IDs; a history from another provider may hold them.
+
+    The same history always gets the same IDs, so prompt caches stay valid.
+    """
+    accepted = _CALL_ID[protocol]
+    used: set[str] = set()
+    waiting: dict[str, deque[str]] = {}
+    for holder, field, is_call in _call_id_fields(body, protocol):
+        original = holder.get(field)
+        if not isinstance(original, str):
+            continue
+        if is_call:
+            call_id, count = original, 0
+            while call_id in used or not accepted.fullmatch(call_id):
+                call_id = hashlib.sha256(f"{count} {original}".encode("utf-8", "replace")).hexdigest()[:9]
+                count += 1
+            used.add(call_id)
+            waiting.setdefault(original, deque()).append(call_id)
+            holder[field] = call_id
+        elif waiting.get(original):
+            holder[field] = waiting[original].popleft()
+
+
 Step = tuple[str, Callable[[Body], None]]
 
+_IDS = "call IDs of another provider"
 #: Per protocol: what can be left out, in the order it is put back afterwards.
 _STEPS: dict[Protocol, tuple[Step, ...]] = {
     Protocol.CHAT: (
         ("extra settings", lambda body: _keep(body, _CHAT)),
+        (_IDS, lambda body: _plain_call_ids(body, Protocol.CHAT)),
         ("usage in streams", lambda body: _drop(body, "stream_options")),
         ("the name of the token limit", _chat_token_limit),
         ("tool options", _tool_options),
@@ -482,6 +547,7 @@ _STEPS: dict[Protocol, tuple[Step, ...]] = {
     Protocol.MESSAGES: (
         ("beta features", _messages_beta),
         ("cache hints", _messages_cache),
+        (_IDS, lambda body: _plain_call_ids(body, Protocol.MESSAGES)),
         ("tool options", _tool_options),
         ("special content blocks", _messages_unusual_content),
         ("reasoning settings", _messages_reasoning),
@@ -493,6 +559,7 @@ _STEPS: dict[Protocol, tuple[Step, ...]] = {
     Protocol.RESPONSES: (
         ("extra settings", _responses_extras),
         ("extra fields in the history", _responses_items),
+        (_IDS, lambda body: _plain_call_ids(body, Protocol.RESPONSES)),
         ("tool options", _tool_options),
         ("reasoning settings", _responses_reasoning),
         ("sampling settings", _sampling),

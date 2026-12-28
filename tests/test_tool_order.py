@@ -106,8 +106,8 @@ def test_the_adapter_sorts_every_request_and_keeps_other_bytes(protocol, make):
 
 
 def test_a_refused_request_stays_sorted():
-    adapted = RequestAdapter(Protocol.CHAT, None).start(
-        json.dumps({"model": "m", "temperature": 1, "seed": 1, **chat("ab", "b", "a")}).encode()
+    adapted = RequestAdapter(Protocol.MESSAGES, None).start(
+        json.dumps({"model": "m", "temperature": 1, "seed": 1, **messages("ab", "b", "a")}).encode()
     )
     assert adapted.refused(400, {"error": {"message": "seed is not supported"}})
     assert order(json.loads(adapted.data)) == ["a", "b"]

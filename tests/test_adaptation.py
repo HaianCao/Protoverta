@@ -3,6 +3,7 @@
 import io
 import itertools
 import json
+import re
 from email.message import Message
 from urllib.error import HTTPError
 from urllib.request import Request
@@ -535,3 +536,79 @@ def test_the_name_of_a_messages_error_does_not_hide_a_picture_failure():
 
     met, accepted = serve(RequestAdapter("messages"), body, provider)
     assert met == [(503, False), (503, True)] and accepted is not None
+
+
+def history(protocol, *turns):
+    """A conversation in which each turn makes the given calls and answers them in order."""
+    items = [{"role": "user", "content": "go"}]
+    for calls in turns:
+        if protocol == "responses":
+            items += [{"type": "function_call", "call_id": call, "name": "f", "arguments": "{}"} for call in calls]
+            items += [{"type": "function_call_output", "call_id": call, "output": "ok"} for call in calls]
+        elif protocol == "messages":
+            uses = [{"type": "tool_use", "id": call, "name": "f", "input": {}} for call in calls]
+            results = [{"type": "tool_result", "tool_use_id": call, "content": "ok"} for call in calls]
+            items += [{"role": "assistant", "content": uses}, {"role": "user", "content": results}]
+        else:
+            function = {"name": "f", "arguments": "{}"}
+            uses = [{"id": call, "type": "function", "function": function} for call in calls]
+            items.append({"role": "assistant", "content": None, "tool_calls": uses})
+            items += [{"role": "tool", "tool_call_id": call, "content": "ok"} for call in calls]
+    return {"model": "m", "input" if protocol == "responses" else "messages": items}
+
+
+def call_ids(protocol, body):
+    """The IDs of the calls and of the results, each in order."""
+    if protocol == "responses":
+        items = [item for item in body["input"] if "call_id" in item]
+        return tuple([i["call_id"] for i in items if (i["type"] == "function_call") == call] for call in (True, False))
+    if protocol == "chat":
+        messages = body["messages"]
+        calls = [call["id"] for message in messages for call in message.get("tool_calls", [])]
+        return calls, [message["tool_call_id"] for message in messages if message["role"] == "tool"]
+    blocks = [block for message in body["messages"][1:] for block in message["content"]]
+    return [b["id"] for b in blocks if "id" in b], [b["tool_use_id"] for b in blocks if "tool_use_id" in b]
+
+
+@pytest.mark.parametrize(
+    ("protocol", "accepted"),
+    [("chat", r"[A-Za-z0-9]{9}"), ("messages", r"[A-Za-z0-9_-]{1,64}"), ("responses", r"[A-Za-z0-9_-]{1,64}")],
+)
+def test_call_ids_of_another_provider_do_not_block_the_conversation(protocol, accepted):
+    """A strict server wants its own form of ID, and every ID once."""
+
+    def provider(body):
+        calls, results = call_ids(protocol, body)
+        return len(set(calls)) == len(calls) and all(re.fullmatch(accepted, call) for call in calls + results)
+
+    adapter = RequestAdapter(protocol)
+    turns = [["functions.f:0", "abcdefghi"], ["functions.f:0", "x" * 80, "é"]]
+    first = history(protocol, *turns)
+    earlier = None
+    for body in (first, history(protocol, *turns, ["functions.f:0"])):
+        request = adapter.start(json.dumps(body).encode())
+        while not provider(json.loads(request.data)):
+            assert request.refused(400, refusal("invalid tool call id"))
+        request.accepted()
+        calls, results = call_ids(protocol, json.loads(request.data))
+        assert calls == results
+        assert "abcdefghi" in calls
+        assert earlier is None or calls[: len(earlier)] == earlier
+        earlier = calls
+
+
+def test_blank_text_and_system_messages_in_a_conversation_can_be_left_out():
+    blank = {"type": "text", "text": "\n\n"}
+    body = history("messages", ["t1"])
+    body["messages"][1]["content"].insert(0, blank)
+    body["messages"][2]["content"][0]["content"] = [blank]
+    body["messages"] += [{"role": "assistant", "content": [blank]}, {"role": "system", "content": "reminder"}]
+    body["messages"].append({"role": "user", "content": " "})
+    request = RequestAdapter("messages").start(json.dumps(body).encode())
+    assert request.refused(400, refusal("text content blocks must be non-empty"))
+    messages = json.loads(request.data)["messages"]
+    assert [block["type"] for block in messages[1]["content"]] == ["tool_use"]
+    assert messages[2]["content"][0]["content"] == []
+    assert messages[3]["content"][0]["text"].strip()
+    assert messages[4] == {"role": "user", "content": "reminder"}
+    assert messages[5]["content"][0]["text"].strip()

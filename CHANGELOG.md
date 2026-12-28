@@ -13,6 +13,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   and remembers it for the model.
 
 ### Fixed
+- A conversation goes on after switching to a provider that refuses the call IDs, blank
+  text or system messages in its history: they are replaced or left out once refused.
 - A refusal that says the model is not offered through the API in use is reported at
   once instead of after two retries.
 - Codex and Claude Code accept answers in their own API from providers that leave out
