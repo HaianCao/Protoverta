@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from protoverta.adaptation import RequestAdapter
-from protoverta.api_choice import config_for_api
+from protoverta.api_choice import ModelApis, config_for_api
 from protoverta.core import Protocol
 from protoverta.error_classes import RetryPolicy, classify, other_apis
 from protoverta.server import GatewayConfig, gateway_session
@@ -196,7 +196,9 @@ def provider(serve):
             else:
                 status, message = error
                 raw, kind = json.dumps({"error": message}).encode(), "application/json"
-                if status == 200:
+                if message == "<html>":
+                    raw, kind = b"<html></html>", "text/html; charset=utf-8"
+                elif status == 200:
                     raw = b"event: error\ndata: " + json.dumps({"type": "error", "error": message}).encode() + b"\n\n"
                     kind = "text/event-stream"
             self.send_response(status)
@@ -283,7 +285,7 @@ def test_the_request_goes_to_the_api_the_model_has_and_stays_there(client, upstr
             assert "PONG" in text
     assert [api for api, _ in seen] == [upstream, only, only]
     assert all(body["tools"] for _, body in seen)
-    assert log == [f"changed API: the provider does not serve m through {upstream}; using {only}"]
+    assert log == [f"changed API: the provider does not serve m through {upstream}; trying {only}"]
 
 
 def test_other_models_keep_the_configured_api():
@@ -328,11 +330,11 @@ def test_without_a_working_api_the_first_refusal_is_reported_at_once(instead):
 
 def test_a_failure_of_the_new_api_is_reported_as_it_is():
     def serve(api, body):
-        return (400, KILO.format("messages", "chat_completions")) if api == "messages" else (401, "wrong secret")
+        return (400, KILO.format("messages", "chat_completions")) if api == "messages" else (402, "no credit left")
 
     with provider(serve) as (base, seen), gateway(base, "messages", "messages") as url:
         status, text = ask(url, "token", "messages")
-    assert (status, "wrong secret" in text) == (401, True)
+    assert (status, "no credit left" in text) == (402, True)
     assert [api for api, _ in seen] == ["messages", "chat"]
 
 
@@ -373,6 +375,17 @@ def test_the_words_count_whatever_the_status(status):
     ):
         assert ask(url, "token", "messages")[0] == 200
     assert [api for api, _ in seen] == ["messages", "chat"]
+
+
+@pytest.mark.parametrize("status", [307, 401, 403, 404, 405])
+def test_an_api_that_does_not_take_the_request_never_hides_the_first_refusal(status):
+    with (
+        provider(lambda api, body: (400, REFUSED) if api == "messages" else (status, "no")) as (base, _),
+        gateway(base, "messages", "messages") as url,
+    ):
+        code, text = ask(url, "token", "messages")
+    assert code == 400
+    assert "does not support the messages API" in text
 
 
 def test_a_refusal_inside_a_stream_changes_the_api():
@@ -416,6 +429,88 @@ def test_a_request_that_waited_is_converted_again_after_the_api_changed(client):
     assert "PONG" not in waiting[1]
     assert "PONG" in answered[1], answered
     assert [api for api, _ in seen] == [client, client, "chat", "chat"]
+
+
+def test_an_assumed_api_that_does_not_exist_is_not_kept():
+    """The first request meets a rate limit there, so only the next one learns that it does not exist."""
+    chat = [(404, "unknown path"), (402, "no credit left")]
+    log = []
+
+    def serve(api, body):
+        return (
+            (400, "This model does not support the messages API")
+            if api == "messages"
+            else {"chat": chat[-1:]}.get(api, [None])[0]
+        )
+
+    with provider(serve) as (base, seen), gateway(base, "messages", "messages", log.append) as url:
+        assert ask(url, "token", "messages")[0] == 402
+        chat.pop()
+        for _ in range(2):
+            assert ask(url, "token", "messages")[0] == 200
+    assert [api for api, _ in seen] == ["messages", "chat", "chat", "messages", "responses", "responses"]
+
+
+def test_a_block_by_the_provider_is_not_mistaken_for_a_missing_api():
+    blocked = []
+
+    def serve(api, body):
+        return (400, REFUSED) if api == "messages" else (blocked or [None])[0]
+
+    with provider(serve) as (base, seen), gateway(base, "messages", "messages") as url:
+        assert ask(url, "token", "messages")[0] == 200
+        blocked.append((403, "Your key has no access"))
+        status, text = ask(url, "token", "messages")
+    assert (status, "no access" in text) == (403, True)
+    assert [api for api, _ in seen] == ["messages", "chat", "chat"]
+
+
+def test_the_report_names_the_refusal_and_not_the_missing_api():
+    log = []
+    with (
+        provider(lambda api, body: (400, REFUSED) if api == "messages" else (404, "unknown path")) as (base, _),
+        gateway(base, "messages", "messages", log.append) as url,
+    ):
+        ask(url, "token", "messages")
+    failures = [line for line in log if line.startswith("not retried")]
+    assert len(failures) == 1
+    assert "does not support the messages API" in failures[0]
+
+
+def test_a_web_page_in_place_of_an_api_is_passed_over():
+    def serve(api, body):
+        return {"messages": (400, "This model does not support the messages API"), "chat": (200, "<html>")}.get(api)
+
+    with provider(serve) as (base, seen), gateway(base, "messages", "messages") as url:
+        assert ask(url, "token", "messages")[0] == 200
+    assert [api for api, _ in seen] == ["messages", "chat", "responses"]
+
+
+def test_a_moderated_request_is_reported_even_through_an_assumed_api():
+    moderated = (403, "Flagged by the content policy")
+    with (
+        provider(lambda api, body: (400, REFUSED) if api == "messages" else moderated) as (base, _),
+        gateway(base, "messages", "messages") as url,
+    ):
+        status, text = ask(url, "token", "messages")
+    assert (status, "content policy" in text) == (403, True)
+
+
+def test_an_api_is_assumed_until_it_answered():
+    apis = ModelApis()
+    assert apis.get("m") is None
+    apis.assume("m", Protocol.CHAT)
+    apis.accepted("m", Protocol.RESPONSES)  # A slow answer of the API that was used before.
+    assert apis.is_assumed("m")
+    apis.accepted("m", Protocol.CHAT)
+    apis.assume("m", Protocol.CHAT)  # A parallel request found the same.
+    assert not apis.is_assumed("m")
+    apis.forget("m")
+    assert apis.get("m") is None
+    for unusable in (None, ["m"], {}):
+        apis.assume(unusable, Protocol.CHAT)
+        assert apis.get(unusable) is None
+        assert not apis.is_assumed(unusable)
 
 
 def test_leaving_out_options_does_not_answer_a_refused_api():

@@ -7,6 +7,7 @@ API the model has; :func:`config_for_api` is the configuration of that route.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import replace
 
 from .automatic_reasoning import automatic_route_reasoning
@@ -52,3 +53,40 @@ def config_for_api(config: GatewayConfig, client: Protocol, upstream: Protocol) 
         # The snapshot belongs to the configured API, which keeps answering catalog requests.
         model_snapshot=None,
     )
+
+
+class ModelApis:
+    """The API of each model that is not served through the configured one.
+
+    An API is only assumed until the provider has answered through it.
+    """
+
+    def __init__(self) -> None:
+        self._apis: dict[object, Protocol] = {}
+        self._assumed: set[object] = set()
+        self._lock = threading.Lock()
+
+    def get(self, model: object) -> Protocol | None:
+        with self._lock:
+            return self._apis.get(model) if isinstance(model, str) else None
+
+    def is_assumed(self, model: object) -> bool:
+        with self._lock:
+            return isinstance(model, str) and model in self._assumed
+
+    def assume(self, model: object, api: Protocol) -> None:
+        with self._lock:
+            if isinstance(model, str) and self._apis.get(model) != api:
+                self._apis[model] = api
+                self._assumed.add(model)
+
+    def accepted(self, model: object, api: Protocol) -> None:
+        with self._lock:
+            if isinstance(model, str) and self._apis.get(model) == api:
+                self._assumed.discard(model)
+
+    def forget(self, model: object) -> None:
+        with self._lock:
+            if isinstance(model, str):
+                self._apis.pop(model, None)
+                self._assumed.discard(model)

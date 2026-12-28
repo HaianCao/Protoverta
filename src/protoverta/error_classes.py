@@ -128,7 +128,7 @@ _STATUS_CLASSES: dict[int, ErrorClass] = {
     504: "server",
     529: "overloaded",
     # Statements about the request or the address; the same request gets the same answer.
-    **dict.fromkeys((405, 406, 411, 414, 415, 417, 431, 501, 505), "invalid_request"),
+    **dict.fromkeys((301, 302, 303, 307, 308, 405, 406, 411, 414, 415, 417, 431, 501, 505), "invalid_request"),
 }
 
 

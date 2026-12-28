@@ -27,7 +27,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from . import __version__
 from .adaptation import RequestAdapter
 from .admission import AdmissionDenied, AdmissionPolicyError, AdmissionStorageError, SharedAdmission
-from .api_choice import config_for_api, may_change_api
+from .api_choice import ModelApis, config_for_api, may_change_api
 from .capabilities import provider_prefix
 from .cli_notices import Answer, ClientWait, failure_answer, request_key, shows_waits, wait_answer
 from .cli_requests import scrub_unicode
@@ -217,8 +217,7 @@ class GatewaySession:
             if config.shared_admission_db is not None
             else None
         )
-        #: The API of each model the provider does not serve through the configured one.
-        self.model_apis: dict[str, Protocol] = {}
+        self.model_apis = ModelApis()
         self._routes: dict[tuple[Protocol, Protocol], GatewaySession] = {}
 
     def using(self, client: Protocol, upstream: Protocol) -> GatewaySession:
@@ -232,13 +231,6 @@ class GatewaySession:
             route.adapter = RequestAdapter(upstream, self.config.retry_log)
             route = self._routes.setdefault((client, upstream), route)
         return route
-
-    def remember_api(self, model: object, refused: Protocol, api: Protocol) -> None:
-        """Send the model's next requests to ``api`` at once."""
-        if not isinstance(model, str):
-            return
-        self.model_apis[model] = api
-        self.note(f"changed API: the provider does not serve {model} through {refused.value}; using {api.value}")
 
     def note(self, message: str) -> None:
         if self.config.retry_log is not None:
@@ -302,9 +294,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
     #: The request body, kept while the request may still be converted for another API.
     _body: bytes | None = None
     #: The refusal of the model's API, and its request; the client gets it when no other API works.
-    _api_refusal: tuple[HTTPError, PreparedRequest] | None = None
+    _api_refusal: tuple[ApiRefused, PreparedRequest] | None = None
     _apis_tried: frozenset[Protocol] = frozenset()
-    _apis_left: tuple[str, ...] = ()
+    _apis_left: tuple[Protocol, ...] = ()
 
     @classmethod
     def release_storage(cls) -> None:
@@ -643,8 +635,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         payload = self._decode_payload(raw)
         if may_change_api(self.session.config, self._protocol):
             self._body = raw
-            model = payload.get("model")
-            if isinstance(model, str) and (api := self.session.model_apis.get(model)) is not None:
+            if (api := self.session.model_apis.get(payload.get("model"))) is not None:
                 self._use_api(api)
         return payload
 
@@ -780,6 +771,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             client=client if watched else None,
             key=(lambda: request_key(client, prepared.client_request)) if watched else None,
             other_api=self._body is not None and not prepared.compact,
+            unproven_api=self._body is not None and session.model_apis.is_assumed(prepared.outbound.get("model")),
         )
 
     # -- Another API of the provider -----------------------------------------
@@ -788,28 +780,37 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self.session = type(self).session.using(self._protocol, api)
         self._trace.upstream_protocol = api.value
 
-    def _change_api(self, query: str) -> tuple[PreparedRequest, bytes] | None:
+    def _change_api(
+        self, refusal: ApiRefused, refused: PreparedRequest, query: str
+    ) -> tuple[PreparedRequest, bytes] | None:
         """The request converted for the next API its model may have; None when there is none."""
-        base, refused = type(self).session, self.session.config.upstream_protocol
-        self._apis_tried |= {refused}
-        for api in map(Protocol, self._apis_left):
-            if api in self._apis_tried:
+        base = type(self).session
+        model, api = refused.outbound.get("model"), refused.config.upstream_protocol
+        self._apis_tried |= {api}
+        if refusal.apis:
+            self._apis_left = tuple(map(Protocol, refusal.apis))
+            self._api_refusal = self._api_refusal or (refusal, refused)
+        elif self._api_refusal is None:
+            # An earlier request assumed this API; only the configured one can name the right one.
+            self._apis_left = (base.config.upstream_protocol,)
+        for other in self._apis_left:
+            if other in self._apis_tried:
                 continue
-            self._use_api(api)
+            self._use_api(other)
             payload = self._decode_payload(self._body or b"")
             try:
                 prepared = prepare_request(self.session.config, payload, self._protocol, query=query)
                 self._context_headers = prepared.check()
                 data = prepared.encode(base.route_id)
             except (ConversionError, RecursionError):
-                self._apis_tried |= {api}  # This request cannot be expressed in that API.
-                continue
-            base.remember_api(prepared.outbound.get("model"), refused, api)
+                continue  # This request cannot be expressed in that API.
+            base.model_apis.assume(model, other)
+            self.session.note(
+                f"changed API: the provider does not serve {model} through {api.value}; trying {other.value}"
+            )
             return prepared, data
+        base.model_apis.forget(model)
         return None
-
-    def _forget_api(self, prepared: PreparedRequest) -> None:
-        type(self).session.model_apis.pop(str(prepared.outbound.get("model")), None)
 
     def _exchange(self, query: str, prepared: PreparedRequest, data: bytes) -> None:
         """Send the prepared request upstream and relay the response or failure."""
@@ -821,6 +822,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         with DisconnectWatch(self.connection, self._budget.cancel):
             try:
                 response, lease = self._open(request, prepared, data, leases)
+                self.session.model_apis.accepted(prepared.outbound.get("model"), prepared.config.upstream_protocol)
                 with response:
                     self._budget.remaining()
                     if prepared.streaming:
@@ -848,22 +850,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     outcome="admission_unavailable",
                 )
             except ApiRefused as exc:
-                self._apis_left = exc.apis
-                self._api_refusal = self._api_refusal or (exc.error, prepared)
-                changed = self._change_api(query)
+                changed = self._change_api(exc, prepared, query)
                 if changed is None:
-                    self._forget_api(prepared)
-                    self.session.note(f"not retried: {exc}")
-                    self._upstream_refused(*self._api_refusal)
+                    refusal, refused = self._api_refusal or (exc, prepared)
+                    self.session.note(f"not retried: {refusal}")
+                    self._upstream_refused(refusal.error, refused)
             except HTTPError as exc:
-                missing = exc.code in (404, 405)
-                if missing and self._api_refusal is not None:
-                    # The provider does not have the API that was tried instead.
-                    changed = self._change_api(query)
-                if missing and changed is None:
-                    self._forget_api(prepared)
-                if changed is None:
-                    self._upstream_refused(*(self._api_refusal if missing and self._api_refusal else (exc, prepared)))
+                self._upstream_refused(exc, prepared)
             except (URLError, TimeoutError, OSError, HTTPException) as exc:
                 self._transport_failed(exc)
             except ToolPolicyViolation as exc:

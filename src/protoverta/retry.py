@@ -447,12 +447,25 @@ def _final_error(exc: HTTPError, body: bytes, *, retried_here: bool = True) -> H
 
 
 class ApiRefused(Exception):
-    """The provider serves this model only through other APIs."""
+    """The provider does not serve this model through the API of the request.
+
+    ``apis`` are the others to try; empty when the API itself does not seem to exist.
+    """
 
     def __init__(self, error: HTTPError, reason: str, apis: tuple[str, ...]) -> None:
         super().__init__(reason)
         self.error = error
         self.apis = apis
+
+
+def _is_missing_api(status: int, body: bytes) -> bool:
+    """Whether a provider answers like this at the address of an API it does not have."""
+    return (status in (401, 403, 404, 405) or 300 <= status < 400) and classify(status, body) != "content_policy"
+
+
+def _is_web_page(response: Any) -> bool:
+    content_type = getattr(response, "headers", None) and response.headers.get("Content-Type")
+    return isinstance(content_type, str) and content_type.lower().startswith("text/html")
 
 
 def _is_local(exc: BaseException) -> bool:
@@ -477,6 +490,7 @@ def open_with_policy(
     client: str | None = None,
     key: Callable[[], str] | None = None,
     other_api: bool = False,
+    unproven_api: bool = False,
 ) -> tuple[Any, str | None]:
     """Send ``request``, waiting and resending while the failure class is retryable.
 
@@ -489,7 +503,8 @@ def open_with_policy(
     a request the provider refuses as invalid is resent without its optional parts.
     ``client`` and ``key`` let the client show the waits, see :class:`RetryRun`.
     With ``other_api``, a model the provider serves only through another API
-    raises :class:`ApiRefused`.
+    raises :class:`ApiRefused`. ``unproven_api`` does the same for an API that
+    was only assumed and that the provider does not have.
     """
     asked_again = False
     response: Any = None
@@ -578,6 +593,10 @@ def open_with_policy(
             exc.close()
             if other_api and (apis := other_apis(exc.code, body, protocol)):
                 raise ApiRefused(_final_error(exc, body), describe("invalid_request", exc.code, body), apis) from None
+            if unproven_api and _is_missing_api(exc.code, body):
+                raise ApiRefused(
+                    _final_error(exc, body), describe(classify(exc.code, body), exc.code, body), ()
+                ) from None
             if adapt(exc.code, body):
                 return False
             error_class = classify(exc.code, body)
@@ -597,6 +616,9 @@ def open_with_policy(
                 return False
             run.give_up(reason)
             raise
+        if unproven_api and _is_web_page(response):
+            missing = HTTPError(request.full_url, 404, "Not Found", Message(), io.BytesIO())
+            raise ApiRefused(missing, "model_not_found (the provider answered with a web page)", ())
         if not streaming:
             accept()
             return True
