@@ -58,7 +58,7 @@ class AnswerCompleter:
         self.protocol = Protocol(protocol)
         self._response_id = ""
         self._items_finished = False
-        self._open_block: object = None
+        self._open_blocks: list[object] = []
 
     def feed(self, event: SSEEvent) -> list[SSEEvent]:
         if self.protocol == Protocol.CHAT:
@@ -89,17 +89,23 @@ class AnswerCompleter:
         return [*before, event]
 
     def _messages(self, kind: str, body: dict[str, Any]) -> list[SSEEvent]:
-        """The missing end of a content block; Claude Code uses a block only once it ended."""
-        before = []
-        if kind in ("content_block_start", "message_delta", "message_stop") and self._open_block is not None:
-            stop = {"type": "content_block_stop", "index": self._open_block}
-            before.append(SSEEvent("content_block_stop", json.dumps(stop)))
-            self._open_block = None
-        if kind == "content_block_start":
-            self._open_block = body.get("index")
-        elif kind == "content_block_stop":
-            self._open_block = None
-        return before
+        """The missing ends of content blocks; Claude Code uses a block only once it ended."""
+        index = body.get("index")
+        ended: list[object] = []
+        if kind in ("message_delta", "message_stop"):
+            ended, self._open_blocks = self._open_blocks, []
+        elif kind == "content_block_start":
+            # Blocks may overlap, so another block that starts does not end this one.
+            if index in self._open_blocks:
+                ended = [index]
+            else:
+                self._open_blocks.append(index)
+        elif kind == "content_block_stop" and index in self._open_blocks:
+            self._open_blocks.remove(index)
+        return [
+            SSEEvent("content_block_stop", json.dumps({"type": "content_block_stop", "index": block}))
+            for block in ended
+        ]
 
     def _responses(self, kind: str, body: dict[str, Any]) -> list[SSEEvent]:
         """Finished items that appear only in the final response; Codex reads them from their own events."""

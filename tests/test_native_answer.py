@@ -154,6 +154,33 @@ def test_a_content_block_without_its_end_gets_one():
     assert [body for _, body in relayed("messages", wire(events))] == messages()
 
 
+def sent_by(events):
+    completer = AnswerCompleter("messages")
+    sent = [ready for event in events for ready in completer.feed(SSEEvent(event["type"], json.dumps(event)))]
+    return [(event.event.removeprefix("content_block_"), json.loads(event.data).get("index")) for event in sent]
+
+
+def test_overlapping_content_blocks_are_ended_once():
+    start = [{"type": "content_block_start", "index": index, "content_block": {}} for index in (0, 1)]
+    late = {"type": "content_block_delta", "index": 0, "delta": {}}
+    stop = [{"type": "content_block_stop", "index": index} for index in (0, 1)]
+    end = {"type": "message_delta", "delta": {}}
+    order = [("start", 0), ("start", 1), ("delta", 0), ("stop", 0), ("stop", 1), ("message_delta", None)]
+    assert sent_by([*start, late, *stop, end]) == order
+    assert sent_by([*start, late, end]) == order
+
+
+def test_a_block_that_starts_again_ends_the_one_before():
+    start = {"type": "content_block_start", "index": 0, "content_block": {}}
+    assert sent_by([start, start, {"type": "message_stop"}]) == [
+        ("start", 0),
+        ("stop", 0),
+        ("start", 0),
+        ("stop", 0),
+        ("message_stop", None),
+    ]
+
+
 def test_the_blank_line_after_the_last_event_may_be_missing():
     raw = wire(messages())
     assert relayed("messages", raw[:-1])[-1][0] == "message_stop"
