@@ -612,3 +612,50 @@ def test_blank_text_and_system_messages_in_a_conversation_can_be_left_out():
     assert messages[3]["content"][0]["text"].strip()
     assert messages[4] == {"role": "user", "content": "reminder"}
     assert messages[5]["content"][0]["text"].strip()
+
+
+@pytest.mark.parametrize(
+    ("protocol", "wanted", "instruction"),
+    [
+        (
+            "chat",
+            {"response_format": {"type": "json_schema", "json_schema": {"name": "n", "schema": SCHEMA}}},
+            lambda body: body["messages"][0]["content"],
+        ),
+        (
+            "messages",
+            {"output_config": {"format": {"type": "json_schema", "schema": SCHEMA}}, "system": "sys"},
+            lambda body: body["system"][-1]["text"],
+        ),
+        (
+            "responses",
+            {"text": {"format": {"type": "json_schema", "name": "n", "schema": SCHEMA}}, "instructions": "sys"},
+            lambda body: body["instructions"],
+        ),
+    ],
+)
+def test_json_output_that_cannot_be_enforced_is_asked_for_in_words(protocol, wanted, instruction):
+    """The CLI still parses the answer as JSON."""
+    history_field = "input" if protocol == "responses" else "messages"
+    body = {"model": "m", history_field: [{"role": "user", "content": "q"}], **wanted}
+    request = RequestAdapter(protocol).start(json.dumps(body).encode())
+    assert request.refused(400, refusal())
+    sent = json.loads(request.data)
+    assert not {"response_format", "output_config", "text"} & set(sent)
+    assert '"path"' in instruction(sent)
+
+
+def test_alternatives_constants_and_lists_survive_in_simple_schemas():
+    properties = {
+        "one": {"anyOf": [{"type": "integer"}, {"type": "null"}], "description": "d"},
+        "many": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "number", "minimum": 1}}]},
+        "fixed": {"const": "x"},
+    }
+    tool = {"name": "Read", "input_schema": {"type": "object", "properties": properties, "$schema": "s"}}
+    body = {"model": "m", "messages": [{"role": "user", "content": "q"}], "tools": [tool]}
+    request = RequestAdapter("messages").start(json.dumps(body).encode())
+    assert request.refused(400, refusal())
+    simple = json.loads(request.data)["tools"][0]["input_schema"]["properties"]
+    assert simple["one"] == {"type": "integer", "description": "d"}
+    assert simple["many"] == {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "number"}}]}
+    assert simple["fixed"]["enum"] == ["x"]
