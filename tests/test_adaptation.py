@@ -652,6 +652,7 @@ def test_alternatives_constants_and_lists_survive_in_simple_schemas():
         "one": {"anyOf": [{"type": "integer"}, {"type": "null"}], "description": "d"},
         "many": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "number", "minimum": 1}}]},
         "fixed": {"const": "x"},
+        "maybe": {"type": ["string", "null"], "enum": ["a", None]},
     }
     tool = {"name": "Read", "input_schema": {"type": "object", "properties": properties, "$schema": "s"}}
     body = {"model": "m", "messages": [{"role": "user", "content": "q"}], "tools": [tool]}
@@ -661,6 +662,7 @@ def test_alternatives_constants_and_lists_survive_in_simple_schemas():
     assert simple["one"] == {"type": "integer", "description": "d"}
     assert simple["many"] == {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "number"}}]}
     assert simple["fixed"]["enum"] == ["x"]
+    assert simple["maybe"] == {"type": "string", "enum": ["a"]}
 
 
 def test_leaving_out_blank_text_keeps_everything_else():

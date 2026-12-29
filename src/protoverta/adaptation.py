@@ -163,6 +163,8 @@ def _simple_schema(schema: Any, definitions: _Definitions) -> Body:
     kinds = result.get("type")
     if isinstance(kinds, list):
         result["type"] = next((kind for kind in kinds if kind != "null"), "string")
+        if isinstance(result.get("enum"), list):  # Without the null type, null is no choice either.
+            result["enum"] = [choice for choice in result["enum"] if choice is not None]
     if "const" in schema:
         result["enum"] = [schema["const"]]
     if isinstance(schema.get("properties"), dict):
