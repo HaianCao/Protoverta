@@ -31,6 +31,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 - Codex no longer rejects a finished answer when the provider reports cache writes but no
   cache reads: `input_tokens_details` always has `cached_tokens`.
 - An account without credit is reported as that, also when the provider answers 401 or 403. It used to be reported as a refused key.
+- A model that calls a tool that does not exist is told the real names on every route, also when the
+  provider has the same API as the CLI and in the launchers' Direct mode.
 
 ## [0.5.0] - 2026-12-26
 

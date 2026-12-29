@@ -56,6 +56,7 @@ from .error_classes import (
 from .json_shapes import as_json, dicts, text_or_empty
 from .profiles import codex_note
 from .tool_order import order_tool_results
+from .unknown_tools import name_tools_in_request
 
 Body = dict[str, Any]
 
@@ -664,9 +665,11 @@ class AdaptedRequest:
         self._resting: set[str] = set()
         self._kept_before: frozenset[str] = frozenset()
         self._left_out_before: set[str] = set()
-        if raw.count(_RESULT_FIELD[adapter.protocol]) > 1:
+        if _RESULT_FIELD[adapter.protocol] in raw:
             body = self._decode()
-            if body is not None and order_tool_results(body, adapter.protocol):
+            if body is not None and (
+                order_tool_results(body, adapter.protocol) | name_tools_in_request(body, adapter.protocol)
+            ):
                 self.data = self._raw = json.dumps(body, ensure_ascii=False).encode("utf-8", "replace")
         if any(adapter.models.values()):
             self._apply_what_is_known()

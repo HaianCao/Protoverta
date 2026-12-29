@@ -13,13 +13,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import replace
-from difflib import get_close_matches
 
 from .core import Part, Turn
+from .unknown_tools import with_tool_names
 
 _MEDIA = {"image", "document"}
-_LONGEST_REFUSAL = 300
-_MOST_NAMES = 40
 
 
 def _answered_in_place(turns: list[Turn]) -> bool:
@@ -64,11 +62,7 @@ def pair_results(turns: list[Turn]) -> list[Turn]:
 
 
 def name_tools(turns: list[Turn], names: list[str]) -> list[Turn]:
-    """Add the real tool names to a CLI's answer to a call of a tool that does not exist.
-
-    The CLI only repeats the wrong name, and a model that learns nothing from
-    that repeats the call.
-    """
+    """Add the real tool names to a CLI's answer to a call of a tool that does not exist."""
     unknown = {
         part.call_id: part.name
         for turn in turns
@@ -78,11 +72,7 @@ def name_tools(turns: list[Turn], names: list[str]) -> list[Turn]:
 
     def explained(part: Part) -> Part:
         name = unknown.get(part.call_id) if part.kind == "tool_result" else None
-        # The length and the name tell the refusal from a result of a tool offered earlier.
-        if not name or part.result_parts or len(part.text) > _LONGEST_REFUSAL or name not in part.text:
-            return part
-        closest = get_close_matches(name, names, n=_MOST_NAMES, cutoff=0)
-        return replace(part, text=f"{part.text}\n[There is no tool named {name}. Tools: {', '.join(closest)}]")
+        return part if not name or part.result_parts else replace(part, text=with_tool_names(part.text, name, names))
 
     if not unknown or not names:
         return turns
