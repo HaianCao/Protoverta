@@ -323,7 +323,7 @@ def gemini_answer(result: dict[str, Any]) -> dict[str, Any]:
     parts = []
     for block in dicts(result.get("content")):
         kind = block.get("type")
-        if kind == "text" and block.get("text"):
+        if kind == "text" and text_or_empty(block.get("text")).strip():
             parts.append({"text": block["text"]})
         elif kind == "tool_use":
             parts.append(_call_part(block.get("id"), block.get("name"), block.get("input")))
@@ -404,7 +404,7 @@ class GeminiStream:
     def _say(self, text: Any) -> list[dict[str, Any]]:
         if not isinstance(text, str) or not text:
             return []
-        self.answered = True
+        self.answered = self.answered or bool(text.strip())
         return [_answer(self.model, [{"text": text}])]
 
     def _count(self, usage: Any) -> None:

@@ -399,6 +399,22 @@ def test_a_conversation_that_is_too_long_gets_advice():
     assert code == 400 and "/compact" in message and "capability_rejected" not in message
 
 
+@pytest.mark.parametrize("text", ["\n", "  "])
+def test_blank_text_is_no_answer(text):
+    with gateway(Upstream(sse(chat({"content": text}), chat({}, "stop"))), "claude", max_retries=0) as address:
+        assert post(address, STREAM, HELLO)[0] == 503
+        status, raw = post(address, STREAM, HELLO)
+    assert status == 200 and parts(raw)[-1] == {"text": NO_ANSWER}
+    blank = {"model": "m", "content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}
+    assert gemini_answer(blank)["candidates"][0]["content"]["parts"] == [{"text": NO_ANSWER}]
+
+
+@pytest.mark.parametrize(("level", "effort"), [("LOW", "low"), ("MAX", "high"), ("NONE", None), ("MINIMAL", "low")])
+def test_only_known_efforts_are_sent(level, effort):
+    body = request(said("hi"), generationConfig={"thinkingConfig": {"thinkingLevel": level}})
+    assert body.get("output_config", {}).get("effort") == effort
+
+
 def test_an_empty_answer_is_asked_for_once_more_and_then_named():
     # Antigravity CLI would request it again without pause and without end.
     upstream = Upstream(sse(chat({"content": ""}), chat({}, "stop")) + b"data: [DONE]\n\n")
