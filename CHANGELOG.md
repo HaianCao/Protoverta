@@ -31,6 +31,10 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 - Codex no longer rejects a finished answer when the provider reports cache writes but no
   cache reads: `input_tokens_details` always has `cached_tokens`.
 - An account without credit is reported as that, also when the provider answers 401 or 403. It used to be reported as a refused key.
+- A Codex conversation goes on after switching to a stricter Responses provider, also when its history
+  holds freeform, shell or tool search calls, or a call whose input the model wrote as broken JSON.
+- A provider that answers 415 to a picture gets the request without it. A lowered output limit also lowers
+  the thinking budget, and a request that is nested very deeply no longer fails the adaptation.
 - A Codex conversation with a goal goes on when the provider refuses the goal in its history: it
   is sent as text instead.
 - A model that calls a tool that does not exist is told the real names on every route, also when the

@@ -42,7 +42,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 from urllib.request import Request
 
-from .cli_requests import claude_blocks, note_block
+from .cli_requests import claude_blocks, note_block, portable_codex_item
 from .core import Protocol
 from .error_classes import (
     LIMIT_FIELDS,
@@ -69,6 +69,8 @@ _BUSY = re.compile(r"overload|capacity|busy|too many|rate.?limit|high (?:demand|
 _FAILURES = frozenset({"server", "overloaded", "unknown"})
 _FAILURES_WITH_FILES = 2
 _FILES_REST_SECONDS = 600.0
+#: The smallest ``budget_tokens`` the Messages API takes.
+_SMALLEST_THINKING = 1024
 _RESULT_FIELD = {Protocol.CHAT: b'"tool_call_id"', Protocol.MESSAGES: b'"tool_use_id"', Protocol.RESPONSES: b'_output"'}
 _JSON_ONLY = "Answer with JSON only, following this JSON schema:\n"
 _NO_PICTURE = (
@@ -418,6 +420,11 @@ def _responses_items(body: Body) -> None:
             _drop(block, "annotations", "logprobs")
 
 
+def _responses_plain_items(body: Body) -> None:
+    if isinstance(body.get("input"), list):
+        body["input"] = [portable_codex_item(item) if isinstance(item, dict) else item for item in body["input"]]
+
+
 def _responses_reasoning(body: Body) -> None:
     _drop(body, "reasoning", "include")
     if isinstance(body.get("input"), list):
@@ -565,6 +572,7 @@ _STEPS: dict[Protocol, tuple[Step, ...]] = {
     Protocol.RESPONSES: (
         ("extra settings", _responses_extras),
         ("extra fields in the history", _responses_items),
+        ("special or broken tool calls in the history", _responses_plain_items),
         (_IDS, lambda body: _plain_call_ids(body, Protocol.RESPONSES)),
         ("tool options", _tool_options),
         ("reasoning settings", _responses_reasoning),
@@ -605,6 +613,17 @@ def _token_limit(message: str, body: Body) -> int | None:
         return None
     numbers = [int(value.replace(",", "")) for value in re.findall(r"\d[\d,]*\d", message)]
     return max((number for number in numbers if 256 <= number < asked), default=None)
+
+
+def _fit_thinking(body: Body, limit: int) -> None:
+    """Keep the thinking budget of a Messages request below its output limit, as the API requires."""
+    thinking = body.get("thinking")
+    budget = thinking.get("budget_tokens") if isinstance(thinking, dict) else None
+    if isinstance(budget, int) and budget >= limit:
+        if limit // 2 < _SMALLEST_THINKING:
+            _drop(body, "thinking")
+        else:
+            body["thinking"] = {**body["thinking"], "budget_tokens": limit // 2}
 
 
 class _Learned:
@@ -750,7 +769,10 @@ class AdaptedRequest:
         body = self._decode()
         if body is None:
             return False
-        reduced, changed = _reduce(body, self._steps(), left_out)
+        try:
+            reduced, changed = _reduce(body, self._steps(), left_out)
+        except RecursionError:
+            return False  # Nested too deeply to be copied.
         with self.adapter.lock:
             limits = [limit for limit in (self._learned().token_limit, self._room) if limit is not None]
             if self._learned().no_store:
@@ -758,6 +780,7 @@ class AdaptedRequest:
         for name in LIMIT_FIELDS:
             if limits and isinstance(reduced.get(name), int):
                 reduced[name] = min(reduced[name], *limits)
+                _fit_thinking(reduced, reduced[name])
         beta = self.adapter.protocol != Protocol.MESSAGES or "beta features" not in left_out
         if reduced == (self._sent or body) and beta == self.beta:
             return False
@@ -793,7 +816,7 @@ class AdaptedRequest:
         failed = (status is None or status >= 500) and classify(status, error) in _FAILURES
         if failed and self._fails_on_files(detail.lower()):
             return True
-        if status in (400, 422):
+        if status in (400, 415, 422):
             pass
         elif status == 404:
             if "support" not in message:

@@ -707,3 +707,83 @@ def test_a_goal_note_of_codex_does_not_block_the_conversation():
     assert hi["content"] == "Hi"
     assert (goal["type"], goal["role"]) == ("message", "user")
     assert "agent.goal" in json.dumps(goal) and "Rename add" in json.dumps(goal)
+
+
+FOREIGN_ITEMS = {
+    "custom_tool_call": [
+        {"type": "custom_tool_call", "call_id": "c1", "name": "apply_patch", "input": "PATCH"},
+        {"type": "custom_tool_call_output", "call_id": "c1", "output": "DONE"},
+    ],
+    "local_shell_call": [
+        {"type": "local_shell_call", "id": "c1", "call_id": None, "action": {"type": "exec", "command": ["PATCH"]}},
+        {"type": "local_shell_call_output", "call_id": "c1", "output": "DONE"},
+    ],
+    "tool_search_call": [
+        {"type": "tool_search_call", "call_id": "c1", "execution": "client", "arguments": {"query": "PATCH"}},
+        {"type": "tool_search_output", "call_id": "c1", "tools": [{"type": "function", "name": "DONE"}]},
+    ],
+}
+
+
+@pytest.mark.parametrize("kind", FOREIGN_ITEMS)
+def test_calls_made_with_another_model_do_not_block_the_conversation(kind):
+    """A session that began with an OpenAI model holds items that other Responses servers cannot read."""
+    known = {"message", "function_call", "function_call_output"}
+    user = {"type": "message", "role": "user", "content": "Hi"}
+    adapter = RequestAdapter("responses")
+    request = adapter.start(json.dumps({"model": "m", "input": [user, *FOREIGN_ITEMS[kind]]}).encode())
+    while {item["type"] for item in json.loads(request.data)["input"]} - known:
+        assert request.refused(400, refusal("data did not match any variant of untagged enum InputItem"))
+    request.accepted()
+    _, call, output = json.loads(request.data)["input"]
+    assert call["call_id"] == output["call_id"] == "c1"
+    assert "PATCH" in call["arguments"] and "DONE" in output["output"]
+
+
+@pytest.mark.parametrize(("limit", "budget"), [(8192, 4096), (2048, 1024), (2000, None)])
+def test_the_thinking_budget_stays_below_a_lowered_output_limit(limit, budget):
+    body = {"model": "m", "max_tokens": 32000, "thinking": {"type": "enabled", "budget_tokens": 31999}, "messages": []}
+    request = RequestAdapter("messages").start(json.dumps(body).encode())
+    assert request.refused(
+        400, {"error": {"message": f"max_tokens: 32000 > {limit}, the maximum allowed number of output tokens"}}
+    )
+    sent = json.loads(request.data)
+    assert sent["max_tokens"] == limit
+    assert sent.get("thinking", {}).get("budget_tokens") == budget
+
+
+@pytest.mark.parametrize("depth", [50, 2_000, 100_000])
+def test_deeply_nested_requests_do_not_break_the_adaptation(depth):
+    nested = b'{"a":' * depth + b"1" + b"}" * depth
+    raw = (
+        b'{"model":"m","top_p":1,"input":[{"type":"function_call_output","call_id":"c","output":"x"}],"x":%b}' % nested
+    )
+    request = RequestAdapter("responses").start(raw)
+    assert request.refused(400, refusal("unknown field x")) is (depth == 50)
+
+
+@pytest.mark.parametrize("arguments", ['{"path": "a', "[1]", "text", ""])
+def test_a_broken_tool_call_of_the_model_does_not_block_the_conversation(arguments):
+    def readable(item):
+        try:
+            return item["type"] != "function_call" or isinstance(json.loads(item["arguments"]), dict)
+        except ValueError:
+            return False
+
+    call = {"type": "function_call", "call_id": "c1", "name": "f", "arguments": arguments}
+    output = {"type": "function_call_output", "call_id": "c1", "output": "failed to parse function arguments"}
+    request = RequestAdapter("responses").start(json.dumps({"model": "m", "input": [call, output]}).encode())
+    while not all(map(readable, json.loads(request.data)["input"])):
+        assert request.refused(400, {"error": {"message": "arguments must be a valid JSON object string"}})
+    sent = json.loads(request.data)["input"]
+    assert arguments in json.loads(sent[0]["arguments"]).get("invalid_arguments", "")
+    assert sent[1]["output"] == output["output"]
+
+
+def test_a_media_type_the_provider_does_not_support_is_left_out():
+    picture = {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}
+    body = {"model": "m", "input": [{"type": "message", "role": "user", "content": [picture]}]}
+    request = RequestAdapter("responses").start(json.dumps(body).encode())
+    while b"input_image" in request.data:
+        assert request.refused(415, {"error": {"message": "Unsupported Media Type"}})
+    assert "left out" in request.data.decode()
