@@ -112,14 +112,14 @@ class PreparedRequest:
         """Convert ``client_request`` to the upstream protocol."""
         config, protocol, target = self.config, self.protocol, self.config.upstream_protocol
         payload = self.client_request
-        codex = config.client_profile == "codex" and protocol == Protocol.RESPONSES
+        codex = config.client_profile in ("codex", "copilot") and protocol == Protocol.RESPONSES
         cache = CacheCheckpoint()
         if config.prompt_caching == "ephemeral":
             payload = cache.prepare(payload, protocol, config)
             self.cache_active = cache.hint is not None
         if codex:
             payload = clean_codex_request(payload, target, search=config.client_tool_search == "function")
-        elif config.client_profile == "claude" and protocol == Protocol.MESSAGES:
+        elif config.client_profile in ("claude", "copilot") and protocol == Protocol.MESSAGES:
             payload = prepare_claude_request(payload, target)
         if protocol == Protocol.RESPONSES and config.client_tool_search == "function":
             self.search_map = ClientToolSearchMap()
@@ -362,7 +362,9 @@ def _check_shape(config: GatewayConfig, payload: Body, protocol: Protocol, *, qu
         raise ConversionError(
             "incremental Messages output requires input usage before the first event; this route cannot provide it"
         )
-    claude_beta = config.client_profile == "claude" and protocol == Protocol.MESSAGES and query == "beta=true"
+    claude_beta = (
+        config.client_profile in ("claude", "copilot") and protocol == Protocol.MESSAGES and query == "beta=true"
+    )
     if query and not claude_beta:
         raise ConversionError("query parameters cannot be translated between protocols")
 

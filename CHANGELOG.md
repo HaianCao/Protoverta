@@ -11,6 +11,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 - With `adapt_requests`, a model that the provider serves only through another of its
   APIs works without a change of settings: the gateway converts the request for that API
   and remembers it for the model.
+- Client profile `copilot` for GitHub Copilot CLI, which speaks all three protocols. With
+  `cli_notices`, waits stay inside the gateway and a final failure is shown once, in plain words.
 
 ### Fixed
 - An emoji that a provider cut in half between two events no longer fails the whole answer;

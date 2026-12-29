@@ -8,7 +8,7 @@ import os
 import sys
 
 from . import __version__
-from .capabilities import CapabilityRegistry
+from .capabilities import CLIENT_PROFILES, CapabilityRegistry
 from .core import Protocol
 from .error_classes import RetryPolicy
 from .observability import jsonl_observer
@@ -25,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--upstream-key-env", required=True)
     parser.add_argument("--inbound-token-env", required=True)
     parser.add_argument("--auth-style", choices=["bearer", "x-api-key"], default="bearer")
-    parser.add_argument("--client-profile", choices=["strict", "codex", "claude"], default="strict")
+    parser.add_argument("--client-profile", choices=CLIENT_PROFILES, default="strict")
     parser.add_argument("--messages-usage-policy", choices=["strict", "deferred"], default="strict")
     parser.add_argument("--default-max-output-tokens", type=int)
     parser.add_argument(
@@ -69,7 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--tool-names",
         choices=["reject", "alias"],
-        help="Reversible function aliases; defaults to reject in strict profile, alias in codex/claude profiles; native routes unchanged",
+        help="Reversible function aliases; defaults to reject in strict profile, alias in the profiles of the CLIs; native routes unchanged",
     )
     parser.add_argument(
         "--messages-system-model",

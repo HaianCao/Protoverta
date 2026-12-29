@@ -22,11 +22,19 @@ def may_change_api(config: GatewayConfig, client: Protocol) -> bool:
     """
     return (
         config.adapt_requests
-        and client != Protocol.CHAT
+        and (client != Protocol.CHAT or config.client_profile == "copilot")
         and config.capabilities is None
         and config.provider_profiles is None
         and config.openrouter_provider is None
     )
+
+
+def _profile(config: GatewayConfig, client: Protocol, translated: bool) -> str:
+    if config.client_profile == "copilot":
+        return "copilot"
+    if not translated:
+        return "strict"
+    return "claude" if client == Protocol.MESSAGES else "codex"
 
 
 def config_for_api(config: GatewayConfig, client: Protocol, upstream: Protocol) -> GatewayConfig:
@@ -42,7 +50,7 @@ def config_for_api(config: GatewayConfig, client: Protocol, upstream: Protocol) 
             if config.upstream_protocol == Protocol.MESSAGES and upstream != Protocol.MESSAGES
             else config.auth_style
         ),
-        client_profile=("claude" if client == Protocol.MESSAGES else "codex") if translated else "strict",
+        client_profile=_profile(config, client, translated),
         tool_names="alias" if translated else "reject",
         namespace_tools="flatten" if translated and client == Protocol.RESPONSES else "reject",
         client_tool_search=config.client_tool_search if translated else "reject",

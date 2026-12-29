@@ -449,11 +449,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _in_client_terms(self, status: int, raw: bytes, headers: Any) -> Answer | None:
         """A failure of a CLI's request that will not be repeated, as that CLI shows it best."""
-        if not self.session.config.cli_notices or not self._trace.streaming or self._protocol == Protocol.CHAT:
+        config = self.session.config
+        copilot = config.client_profile == "copilot"
+        if not config.cli_notices or not self._trace.streaming or (self._protocol == Protocol.CHAT and not copilot):
             return None
         if headers and str(headers.get("x-should-retry") or "").strip().lower() == "true":
             return None
-        return failure_answer(self._protocol.value, status, raw)
+        return failure_answer(self._protocol.value, status, raw, copilot=copilot)
 
     # -- Requests ------------------------------------------------------------
 
@@ -763,7 +765,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 admission=session.shared_admission,
             )
         client = self._protocol.value
-        watched = config.cli_notices and self._protocol != Protocol.CHAT and shows_waits(prepared.client_request)
+        watched = (
+            config.cli_notices
+            and config.client_profile != "copilot"
+            and self._protocol != Protocol.CHAT
+            and shows_waits(prepared.client_request)
+        )
         return open_with_policy(
             leases.open,
             request,
