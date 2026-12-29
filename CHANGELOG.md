@@ -33,6 +33,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 - An account without credit is reported as that, also when the provider answers 401 or 403. It used to be reported as a refused key.
 - A Codex conversation goes on after switching to a stricter Responses provider, also when its history
   holds freeform, shell or tool search calls, or a call whose input the model wrote as broken JSON.
+- A conversation goes on when the provider says that earlier reasoning or items belong to another
+  provider or account: after one repeated request they are left out.
 - A provider that answers 415 to a picture gets the request without it. A lowered output limit also lowers
   the thinking budget, and a request that is nested very deeply no longer fails the adaptation.
 - A Codex conversation with a goal goes on when the provider refuses the goal in its history: it

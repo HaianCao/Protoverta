@@ -787,3 +787,28 @@ def test_a_media_type_the_provider_does_not_support_is_left_out():
     while b"input_image" in request.data:
         assert request.refused(415, {"error": {"message": "Unsupported Media Type"}})
     assert "left out" in request.data.decode()
+
+
+def test_a_history_that_belongs_to_another_provider_does_not_block_the_conversation():
+    foreign = {"error": {"message": "The item was created under a different Azure OpenAI resource."}}
+    reasoning = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "x"}
+    body = {"model": "m", "reasoning": {"effort": "low"}, "input": [reasoning, {"role": "user", "content": "Hi"}]}
+    raw = json.dumps(body).encode()
+    adapter = RequestAdapter("responses")
+    request = adapter.start(raw)
+    # The same request may still reach the server that wrote the item.
+    assert not request.refused(400, foreign)
+    assert request.data == raw
+    assert request.refused(400, foreign)
+    sent = json.loads(request.data)
+    assert [item.get("type") for item in sent["input"]] == [None]
+    assert sent["reasoning"] == body["reasoning"]
+    request.accepted()
+    # Later requests find out at once, and then stop asking.
+    following = adapter.start(raw)
+    for _ in range(3):
+        if b"rs_1" in following.data:
+            assert following.refused(400, foreign)
+    assert b"rs_1" not in following.data
+    following.accepted()
+    assert b"rs_1" not in adapter.start(raw).data

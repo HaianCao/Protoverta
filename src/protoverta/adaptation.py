@@ -425,10 +425,14 @@ def _responses_plain_items(body: Body) -> None:
         body["input"] = [portable_codex_item(item) if isinstance(item, dict) else item for item in body["input"]]
 
 
-def _responses_reasoning(body: Body) -> None:
-    _drop(body, "reasoning", "include")
+def _responses_earlier_reasoning(body: Body) -> None:
     if isinstance(body.get("input"), list):
         body["input"] = [i for i in body["input"] if not (isinstance(i, dict) and i.get("type") == "reasoning")]
+
+
+def _responses_reasoning(body: Body) -> None:
+    _drop(body, "reasoning", "include")
+    _responses_earlier_reasoning(body)
 
 
 def _responses_format(body: Body) -> None:
@@ -543,6 +547,10 @@ def _plain_call_ids(body: Body, protocol: Protocol) -> None:
 Step = tuple[str, Callable[[Body], None]]
 
 _IDS = "call IDs of another provider"
+_HISTORY_FIELDS = "extra fields in the history"
+_EARLIER_REASONING = "earlier reasoning"
+#: What only the provider that wrote it can read.
+_OWNED = frozenset({_HISTORY_FIELDS, _EARLIER_REASONING})
 #: Per protocol: what can be left out, in the order it is put back afterwards.
 _STEPS: dict[Protocol, tuple[Step, ...]] = {
     Protocol.CHAT: (
@@ -571,7 +579,8 @@ _STEPS: dict[Protocol, tuple[Step, ...]] = {
     ),
     Protocol.RESPONSES: (
         ("extra settings", _responses_extras),
-        ("extra fields in the history", _responses_items),
+        (_HISTORY_FIELDS, _responses_items),
+        (_EARLIER_REASONING, _responses_earlier_reasoning),
         ("special or broken tool calls in the history", _responses_plain_items),
         (_IDS, lambda body: _plain_call_ids(body, Protocol.RESPONSES)),
         ("tool options", _tool_options),
@@ -682,6 +691,8 @@ class AdaptedRequest:
         #: The output limit that fits beside this conversation.
         self._room: int | None = None
         self._reason = ""
+        #: How often the provider said that a part of the history is not its own.
+        self._mismatches = 0
         #: Failures while the request had pictures, and the pictures now left out to see if they are why.
         self._failures = 0
         self._resting: set[str] = set()
@@ -816,6 +827,8 @@ class AdaptedRequest:
         failed = (status is None or status >= 500) and classify(status, error) in _FAILURES
         if failed and self._fails_on_files(detail.lower()):
             return True
+        if classify(status, error) == "backend_mismatch":
+            return self._without_owned_parts()
         if status in (400, 415, 422):
             pass
         elif status == 404:
@@ -839,6 +852,13 @@ class AdaptedRequest:
             return self._build(self._left_out)
         self._reason = self._reason or " ".join(detail.split())[:160]
         return self._without_the_trial() or self._without_more()
+
+    def _without_owned_parts(self) -> bool:
+        """Leave out what another provider wrote, unless a repeated request may reach the right server."""
+        self._mismatches += 1
+        if self._trial in _OWNED:
+            return self._without_the_trial()
+        return self._mismatches > 1 and self._build(self._left_out | _OWNED)
 
     def _fails_on_files(self, detail: str) -> bool:
         """Whether to send again without the pictures the provider may be failing on.
@@ -920,6 +940,10 @@ class AdaptedRequest:
                     new = {last}
                 else:
                     learned.unsure |= new
+            elif self._mismatches and self._left_out & _OWNED:
+                new = self._left_out & _OWNED - self._learned().unsure
+                self._learned().unsure |= new
+                self._reason = "part of the history belongs to another provider"
             elif self._trial == _FILES:
                 self._learned().good_files |= self._kept_files
             elif self._trial is not None:
