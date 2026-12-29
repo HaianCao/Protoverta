@@ -888,7 +888,10 @@ class StreamDecoder:
         item_type, item_id = added
         item = _obj(body.get("item"), "completed output item")
         _response_item(item)
-        if item.get("id") != item_id or item.get("status") not in ("completed", "incomplete"):
+        status = item.get("status")
+        if status is None and item_type == "omitted":
+            status = "completed"  # OpenAI itself gives reasoning items no status.
+        if item.get("id") != item_id or status not in ("completed", "incomplete"):
             raise StreamError("Responses output item identity/status changed")
         if item_type == "omitted":
             if item.get("type") != "reasoning":

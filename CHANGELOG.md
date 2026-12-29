@@ -15,6 +15,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   `cli_notices`, waits stay inside the gateway and a final failure is shown once, in plain words.
 
 ### Fixed
+- A Responses stream whose reasoning items have no status, as with OpenAI, can be translated
+  for a client that is not shown the reasoning.
 - An emoji that a provider cut in half between two events no longer fails the whole answer;
   the halves are joined. Half an emoji in the history of a CLI no longer blocks the
   conversation when the provider has the same API as the CLI.
