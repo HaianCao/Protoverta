@@ -451,3 +451,8 @@ def test_a_long_odd_message_is_classified_quickly():
     for text in ("insufficient_" * 1000, "insufficient_" + "_" * 9000, "insufficient_" + "a_" * 6000):
         assert classify(403, {"error": {"message": text}}) == "auth"
     assert time.monotonic() - started < 1
+
+
+def test_a_request_the_server_cannot_read_is_not_an_unknown_failure():
+    message = "Failed to deserialize the JSON body into the target type: data did not match any variant"
+    assert classify(400, {"error": {"message": message}}) == "invalid_request"

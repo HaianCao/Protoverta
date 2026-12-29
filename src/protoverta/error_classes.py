@@ -103,7 +103,7 @@ _MESSAGE_RULES: tuple[tuple[str, ErrorClass], ...] = (
     (r"rate.?limit|too many requests", "rate_limit"),
     (_CONTENT_POLICY.pattern, "content_policy"),
     (
-        r"\bis required\b|extra inputs|unsupported (parameter|value|field)|invalid (type|value|request|json|(api )?parameter)|must be (a|an|one of)|unexpected value",
+        r"\bis required\b|extra inputs|unsupported (parameter|value|field)|invalid (type|value|request|json|(api )?parameter)|must be (a|an|one of)|unexpected value|failed to deserialize|did not match any variant",
         "invalid_request",
     ),
 )

@@ -60,13 +60,26 @@ def _reminder(item: dict[str, Any]) -> dict[str, Any]:
     return {**item, "role": "user", "content": _labelled(content)}
 
 
+def codex_note(item: dict[str, Any]) -> dict[str, Any] | None:
+    """A note Codex adds as the output of no call, such as the current goal, as labelled user text."""
+    name, output = item.get("name"), item.get("output")
+    if (
+        item.get("type") != "function_call_output"
+        or item.get("call_id") is not None
+        or not isinstance(name, str)
+        or not isinstance(output, str | list)
+    ):
+        return None
+    label = ".".join(part for part in (item.get("namespace"), name) if isinstance(part, str))
+    return {"type": "message", "role": "user", "content": _labelled(output, label)}
+
+
 def _portable_history(entries: list[Any]) -> list[Any]:
     """Codex history items in an order and shape the other protocols accept.
 
-    Codex adds notes of its own, such as the current goal, as a tool output that
-    answers no call; they become labelled user text. A message that arrived
-    while tool calls were running follows their results, because Chat and
-    Messages require the results right after the calls.
+    Notes of Codex itself become user text (:func:`codex_note`). A message that
+    arrived while tool calls were running follows their results, because Chat
+    and Messages require the results right after the calls.
     """
     answered = {item.get("call_id") for item in entries if isinstance(item, dict) and item.get("type") in _RESULTS} - {
         None
@@ -76,17 +89,8 @@ def _portable_history(entries: list[Any]) -> list[Any]:
     open_calls: set[Any] = set()
     for item in entries:
         if isinstance(item, dict):
+            item = codex_note(item) or item
             kind = item.get("type", "message")
-            output = item.get("output")
-            if (
-                kind == "function_call_output"
-                and item.get("call_id") is None
-                and isinstance(item.get("name"), str)
-                and isinstance(output, str | list)
-            ):
-                label = ".".join(part for part in (item.get("namespace"), item["name"]) if isinstance(part, str))
-                item = {"type": "message", "role": "user", "content": _labelled(output, label)}
-                kind = "message"
             if kind in _CALLS and item.get("call_id") in answered:
                 open_calls.add(item["call_id"])
             elif kind in _RESULTS:

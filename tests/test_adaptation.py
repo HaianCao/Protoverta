@@ -659,3 +659,20 @@ def test_alternatives_constants_and_lists_survive_in_simple_schemas():
     assert simple["one"] == {"type": "integer", "description": "d"}
     assert simple["many"] == {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "number"}}]}
     assert simple["fixed"]["enum"] == ["x"]
+
+
+def test_a_goal_note_of_codex_does_not_block_the_conversation():
+    """Codex keeps its goal as the output of no call, which strict servers cannot read."""
+    refused = "Failed to deserialize the JSON body: data did not match any variant of untagged enum InputItem"
+    note = {"type": "function_call_output", "id": "o", "name": "goal", "namespace": "agent", "output": "Rename add"}
+    body = {"model": "m", "input": [{"type": "message", "role": "user", "content": "Hi"}, note]}
+    adapter = RequestAdapter("responses")
+    request = adapter.start(json.dumps(body).encode())
+    assert request.refused(400, refusal(refused))
+    while any(i["type"] == "function_call_output" for i in json.loads(request.data)["input"]):
+        assert request.refused(400, refusal(refused))
+    request.accepted()
+    hi, goal = json.loads(request.data)["input"]
+    assert hi["content"] == "Hi"
+    assert (goal["type"], goal["role"]) == ("message", "user")
+    assert "agent.goal" in json.dumps(goal) and "Rename add" in json.dumps(goal)

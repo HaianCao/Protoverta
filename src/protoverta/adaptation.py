@@ -54,6 +54,7 @@ from .error_classes import (
     output_room,
 )
 from .json_shapes import as_json, dicts, text_or_empty
+from .profiles import codex_note
 from .tool_order import order_tool_results
 
 Body = dict[str, Any]
@@ -403,7 +404,8 @@ def _responses_extras(body: Body) -> None:
 def _responses_items(body: Body) -> None:
     if not isinstance(body.get("input"), list):
         return
-    body["input"] = [i for i in body["input"] if not (isinstance(i, dict) and _kind(i) in _PROVIDER_ITEMS)]
+    items = [i for i in body["input"] if not (isinstance(i, dict) and _kind(i) in _PROVIDER_ITEMS)]
+    body["input"] = [(codex_note(i) or i) if isinstance(i, dict) else i for i in items]
     for item in dicts(body["input"]):
         fields = _ITEM_FIELDS.get(_kind(item, "message"))
         if fields is not None:
