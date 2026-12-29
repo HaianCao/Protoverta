@@ -507,7 +507,10 @@ def _claude_messages(value: list[Any], target: Protocol) -> list[Any]:
                 if call_id is not None:
                     blocks.append(result)
                 else:
-                    blocks += [note_block("[Result of an earlier tool call]"), *claude_blocks(result["content"])]
+                    blocks += [
+                        note_block("[Result of an earlier tool call]"),
+                        *claude_blocks(result["content"] or None),
+                    ]
             else:
                 blocks += claude_blocks([block])
         if blocks or not content:

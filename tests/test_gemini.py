@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 import pytest
 from test_cli_notices import ANSWER, gateway, refused
 from test_retry_policy import Upstream
+from test_retry_policy import gateway as native_gateway
 
 from protoverta import gateway_handler
 from protoverta.core import ConversionError, Protocol, convert_request
@@ -307,6 +308,85 @@ def test_a_complete_answer_is_rewritten():
     assert empty["candidates"][0]["content"]["parts"] == [{"text": NO_ANSWER}]
 
 
+def test_fields_in_snake_case_mean_the_same():
+    snake = {
+        "system_instruction": {"parts": [{"text": "Be brief."}]},
+        "contents": [{"parts": [{"inline_data": {"mime_type": "image/png", "data": PNG}}]}],
+        "tools": [{"function_declarations": [{"name": "f", "parameters_json_schema": {"type": "object"}}]}],
+        "tool_config": {"function_calling_config": {"mode": "ANY"}},
+        "generation_config": {"max_output_tokens": 7, "thinking_config": {"thinking_level": "LOW"}},
+    }
+    body = convert(snake, CALL)
+    assert body["system"] == [{"type": "text", "text": "Be brief."}] and body["max_tokens"] == 7
+    assert body["messages"][0]["content"][0]["type"] == "image"
+    assert body["tools"][0]["input_schema"] == {"type": "object"} and body["tool_choice"] == {"type": "any"}
+    assert body["output_config"] == {"effort": "low"}
+
+
+def test_arguments_and_results_keep_their_own_field_names():
+    call = {"functionCall": {"name": "f", "args": {"file_path": "a_b"}}}
+    answer = {"functionResponse": {"name": "f", "response": {"exit_code": 0}}}
+    body = request(said("go"), {"role": "model", "parts": [call]}, {"role": "user", "parts": [answer]})
+    assert body["messages"][1]["content"][0]["input"] == {"file_path": "a_b"}
+    assert "exit_code" in body["messages"][2]["content"][0]["content"][0]["text"]
+
+
+def test_an_unnamed_call_never_takes_the_id_of_another():
+    calls = [{"functionCall": {"name": "f"}}, {"functionCall": {"id": "call_1", "name": "f"}}]
+    results = [
+        {"functionResponse": {"id": "call_1", "name": "f", "response": {"output": "named"}}},
+        {"functionResponse": {"name": "f", "response": {"output": "unnamed"}}},
+    ]
+    body = request(said("go"), {"role": "model", "parts": calls}, {"role": "user", "parts": results})
+    unnamed, named = (block["id"] for block in body["messages"][1]["content"])
+    told = {block["tool_use_id"]: block["content"][0]["text"] for block in body["messages"][2]["content"]}
+    assert told == {unnamed: "unnamed", named: "named"}
+
+
+def test_blank_results_leave_no_empty_block():
+    call = {"functionCall": {"id": "a", "name": "f"}}
+    code = {"codeExecutionResult": {"outcome": "OUTCOME_OK"}}
+    answer = {"functionResponse": {"id": "a", "name": "f", "response": {"output": ""}}}
+    body = request(said("go"), {"role": "model", "parts": [code, call]}, {"role": "user", "parts": [answer]})
+    assert [block["type"] for block in body["messages"][1]["content"]] == ["tool_use"]
+    assert body["messages"][2]["content"][0]["content"] == ""
+
+
+def test_a_late_result_follows_its_call():
+    call = {"functionCall": {"id": "a", "name": "f"}}
+    answer = {"functionResponse": {"id": "a", "name": "f", "response": {"output": "done"}}}
+    late = {"role": "user", "parts": [answer]}
+    body = request(said("go"), {"role": "model", "parts": [call]}, said("wait"), said("working", "model"), late)
+    assert [message["role"] for message in body["messages"]] == ["user", "assistant", "user", "assistant"]
+    assert [block["type"] for block in body["messages"][2]["content"]] == ["tool_result", "text"]
+
+
+def test_an_unknown_empty_result_leaves_no_blank_text():
+    answer = {"functionResponse": {"id": "gone", "name": "f", "response": None}}
+    body = request(said("go"), {"role": "user", "parts": [answer]})
+    assert all(block["text"].strip() for block in body["messages"][0]["content"])
+
+
+def test_a_picture_of_the_model_becomes_a_note():
+    picture = {"inlineData": {"mimeType": "image/png", "data": PNG}}
+    body = request(said("draw"), {"role": "model", "parts": [picture]}, said("nice"))
+    assert body["messages"][1]["content"][0]["type"] == "text"
+
+
+def test_nullable_choices_accept_null():
+    schema = {
+        "type": "OBJECT",
+        "properties": {
+            "a": {"type": "STRING", "enum": ["x"], "nullable": True},
+            "b": {"anyOf": [{"type": "STRING"}], "nullable": True},
+        },
+    }
+    body = request(said("hi"), tools=[{"functionDeclarations": [{"name": "f", "parameters": schema}]}])
+    properties = body["tools"][0]["input_schema"]["properties"]
+    assert properties["a"] == {"type": ["string", "null"], "enum": ["x", None]}
+    assert properties["b"] == {"anyOf": [{"type": "string"}, {"type": "null"}]}
+
+
 # -- Gateway -----------------------------------------------------------------
 
 
@@ -446,3 +526,46 @@ def test_a_slow_answer_is_kept_alive_with_empty_chunks(monkeypatch):
     with gateway(lambda sent, *, timeout: Slow(body), "claude") as address:
         status, raw = post(address, STREAM, HELLO)
     assert status == 200 and KEEPALIVE in raw and parts(raw) == [{"text": "hello"}]
+
+
+HALF = (
+    {
+        "type": "message_start",
+        "message": {"id": "m", "type": "message", "role": "assistant", "model": "m", "content": []},
+    },
+    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+    {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "half"}},
+)
+END = (
+    {"type": "content_block_stop", "index": 0},
+    {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 3}},
+    {"type": "message_stop"},
+)
+
+
+@pytest.mark.parametrize(("kind", "code"), [("overloaded_error", 503), ("invalid_request_error", 400)])
+def test_an_error_in_a_native_stream_reaches_the_client(kind, code):
+    failure = {"type": "error", "error": {"type": kind, "message": "busy"}}
+    with native_gateway(Upstream(sse(*HALF, failure)), Protocol.MESSAGES, max_retries=0) as address:
+        status, raw = post(address, STREAM, HELLO)
+    assert status == 200 and chunks(raw)[-1]["error"]["code"] == code
+    assert chunks(raw)[-1]["error"]["message"] == "busy"
+
+
+def test_a_done_marker_after_a_native_stream_changes_nothing():
+    with native_gateway(Upstream(sse(*HALF, *END) + b"data: [DONE]\n\n"), Protocol.MESSAGES) as address:
+        status, raw = post(address, STREAM, HELLO)
+    assert status == 200 and chunks(raw)[-1]["candidates"][0]["finishReason"] == "STOP"
+
+
+def test_deeply_nested_arguments_reach_the_tool_as_text():
+    call = {"type": "tool_use", "id": "a", "name": "f", "input": {}}
+    delta = {"type": "input_json_delta", "partial_json": "[" * 200_000}
+    raw = GeminiStream().feed(
+        sse(
+            {"type": "content_block_start", "index": 0, "content_block": call},
+            {"type": "content_block_delta", "index": 0, "delta": delta},
+            {"type": "content_block_stop", "index": 0},
+        )
+    )
+    assert "invalid_arguments" in parts(raw)[0]["functionCall"]["args"]

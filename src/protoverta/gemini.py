@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import SplitResult, unquote
@@ -49,6 +50,18 @@ _FINISH_REASONS = {
     "refusal": "SAFETY",
 }
 
+#: Errors of Messages providers that the same request would meet again; Antigravity CLI repeats a 503.
+_LASTING_ERRORS = frozenset(
+    {
+        "authentication_error",
+        "billing_error",
+        "invalid_request_error",
+        "not_found_error",
+        "permission_error",
+        "request_too_large",
+    }
+)
+
 
 @dataclass(frozen=True, slots=True)
 class GeminiCall:
@@ -71,6 +84,17 @@ def gemini_call(target: SplitResult) -> GeminiCall | None:
 # -- Request -----------------------------------------------------------------
 
 
+def _fields(value: Any) -> dict[str, Any]:
+    """An object of the API with its fields in camel case; Google also accepts ``snake_case``."""
+    if not isinstance(value, dict):
+        return {}
+    return {re.sub(r"_([a-z])", lambda match: match[1].upper(), name): item for name, item in value.items()}
+
+
+def _objects(value: Any) -> list[dict[str, Any]]:
+    return [_fields(item) for item in dicts(value)]
+
+
 def _media(mime: Any, data: Any) -> dict[str, Any]:
     """Inline data as a picture, a PDF or text."""
     kind = text_or_empty(mime).partition(";")[0].strip().lower()
@@ -82,9 +106,11 @@ def _media(mime: Any, data: Any) -> dict[str, Any]:
         return {"type": "document", "source": {"type": "base64", "media_type": kind, "data": encoded}}
     if kind.startswith("text/") or kind == "application/json":
         try:
-            return _text(base64.b64decode(encoded + "=" * (-len(encoded) % 4)).decode("utf-8", "replace"))
+            text = base64.b64decode(encoded + "=" * (-len(encoded) % 4)).decode("utf-8", "replace")
         except (binascii.Error, ValueError):
-            pass
+            text = ""
+        if text.strip():
+            return _text(text)
     return _text(f"[A file of type {kind or 'unknown'} is not available on this connection]")
 
 
@@ -92,22 +118,27 @@ def _text(text: str) -> dict[str, Any]:
     return {"type": "text", "text": text}
 
 
+def _said(text: Any) -> list[dict[str, Any]]:
+    """Text as a block; none for blank text, which Messages providers refuse."""
+    return [_text(text)] if isinstance(text, str) and text.strip() else []
+
+
 def _content(part: dict[str, Any]) -> list[dict[str, Any]]:
     """The blocks of a part that is neither a call nor a result."""
     if part.get("thought") is True:
         return []
     if isinstance(part.get("text"), str):
-        return [_text(part["text"])] if part["text"].strip() else []
-    if isinstance(inline := part.get("inlineData"), dict):
+        return _said(part["text"])
+    if inline := _fields(part.get("inlineData")):
         return [_media(inline.get("mimeType"), inline.get("data"))]
-    if isinstance(file := part.get("fileData"), dict):
+    if file := _fields(part.get("fileData")):
         address = text_or_empty(file.get("fileUri"))
         if address.startswith("https://") and text_or_empty(file.get("mimeType")).startswith("image/"):
             return [{"type": "image", "source": {"type": "url", "url": address}}]
         return [_text(f"[The file {address} is not available on this connection]")]
     for name in ("executableCode", "codeExecutionResult"):
         if isinstance(value := part.get(name), dict):
-            return [_text(text_or_empty(value.get("code")) or text_or_empty(value.get("output")))]
+            return _said(value.get("code") or value.get("output"))
     return []
 
 
@@ -117,10 +148,10 @@ def _result(answer: dict[str, Any], call_id: str) -> dict[str, Any]:
     failed = isinstance(response, dict) and set(response) == {"error"}
     if isinstance(response, dict) and len(response) == 1 and next(iter(response)) in ("output", "result", "error"):
         value = next(iter(response.values()))
-        content = [_text(value if isinstance(value, str) else as_json(value))]
+        content = _said(value if isinstance(value, str) else as_json(value))
     else:
         content = [_text(as_json(response))] if response else []
-    for part in dicts(answer.get("parts")):
+    for part in _objects(answer.get("parts")):
         content += _content(part)
     return {"type": "tool_result", "tool_use_id": call_id, "content": content, **({"is_error": True} if failed else {})}
 
@@ -131,32 +162,39 @@ def _messages(contents: Any) -> list[dict[str, Any]]:
     What a part is decides its side: clients send tool results with any role.
     """
     messages: list[dict[str, Any]] = []
-    #: Calls without a result yet: name, ID, whether the client gave the ID.
-    open_calls: list[tuple[str, str, bool]] = []
+    #: Calls without a result yet: name, ID, whether the client gave the ID, where the result belongs.
+    open_calls: list[tuple[str, str, bool, int]] = []
     count = 0
     if isinstance(contents, dict):
         contents = [contents]
     for content in dicts(contents):
         spoken = "assistant" if content.get("role") == "model" else "user"
-        for part in dicts(content.get("parts")):
+        for part in _objects(content.get("parts")):
             if isinstance(call := part.get("functionCall"), dict):
                 count += 1
                 name = text_or_empty(call.get("name"))
                 given = text_or_empty(call.get("id"))
-                call_id = given or f"call_{count}"
-                open_calls.append((name, call_id, bool(given)))
+                call_id = given or f"unnamed_call_{count}"
                 role = "assistant"
+                place = len(messages) + (not messages or messages[-1]["role"] != role)
+                open_calls.append((name, call_id, bool(given), place))
                 blocks = [{"type": "tool_use", "id": call_id, "name": name, "input": call.get("args") or {}}]
             elif isinstance(answer := part.get("functionResponse"), dict):
                 given, name = text_or_empty(answer.get("id")), text_or_empty(answer.get("name"))
                 fitting = [item for item in open_calls if (item[1] == given if given else item[0] == name)]
                 # A result without an ID belongs to a call without one, if there is any.
                 match = min(fitting, key=lambda item: item[2], default=None)
+                role, blocks = "user", [_result(answer, match[1] if match is not None else given)]
                 if match is not None:
                     open_calls.remove(match)
-                role, blocks = "user", [_result(answer, match[1] if match is not None else given)]
+                    if match[3] < len(messages):  # Also when the model has spoken since.
+                        messages[match[3]]["content"] += blocks
+                        continue
             else:
                 role, blocks = spoken, _content(part)
+                if role == "assistant" and blocks and blocks[0]["type"] != "text":
+                    # Providers accept pictures and files only from the user.
+                    blocks = [_text("[A file that the model made is not available on this connection]")]
             if not blocks:
                 continue
             if messages and messages[-1]["role"] == role:
@@ -182,19 +220,24 @@ def _schema(value: Any) -> Any:
             result[key] = item
         elif key not in ("$schema", "nullable", "propertyOrdering"):
             result[key] = _schema(item)
-    if value.get("nullable") is True and isinstance(result.get("type"), str):
-        result["type"] = [result["type"], "null"]
+    if value.get("nullable") is True:
+        if isinstance(result.get("type"), str):
+            result["type"] = [result["type"], "null"]
+        if isinstance(result.get("enum"), list) and None not in result["enum"]:
+            result["enum"] = [*result["enum"], None]
+        if isinstance(result.get("anyOf"), list):
+            result["anyOf"].append({"type": "null"})
     return result
 
 
 def _tools(value: Any) -> list[dict[str, Any]]:
     tools = []
-    for group in dicts(value):
+    for group in _objects(value):
         for name in group:
             if name != "functionDeclarations":
                 # Without this refusal the model would make up the results.
                 raise ConversionError(f"{name} runs on Google's servers and is not available on this connection")
-        for function in dicts(group.get("functionDeclarations")):
+        for function in _objects(group.get("functionDeclarations")):
             schema = _schema(function.get("parametersJsonSchema") or function.get("parameters"))
             if not isinstance(schema, dict) or not schema:
                 schema = {"type": "object", "properties": {}}
@@ -209,8 +252,8 @@ def _tools(value: Any) -> list[dict[str, Any]]:
 
 
 def _tool_choice(value: Any) -> dict[str, Any] | None:
-    config = value.get("functionCallingConfig") if isinstance(value, dict) else None
-    if not isinstance(config, dict):
+    config = _fields(_fields(value).get("functionCallingConfig"))
+    if not config:
         return None
     mode, names = config.get("mode"), config.get("allowedFunctionNames")
     if mode == "NONE":
@@ -224,8 +267,7 @@ def _tool_choice(value: Any) -> dict[str, Any] | None:
 
 def _output_config(config: dict[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = {}
-    thinking = config.get("thinkingConfig")
-    level = thinking.get("thinkingLevel") if isinstance(thinking, dict) else None
+    level = _fields(config.get("thinkingConfig")).get("thinkingLevel")
     if isinstance(level, str) and level != "THINKING_LEVEL_UNSPECIFIED":
         result["effort"] = level.lower()
     schema = config.get("responseJsonSchema") or config.get("responseSchema")
@@ -243,16 +285,13 @@ def messages_request(
     client sets no limit. Settings without a counterpart, such as ``topK`` or
     the safety settings, are left out.
     """
+    body = _fields(body)
     if body.get("cachedContent"):
         raise ConversionError("cached content is kept by Google and is not available on this connection")
-    raw = body.get("generationConfig")
-    config: dict[str, Any] = raw if isinstance(raw, dict) else {}
-    instruction = body.get("systemInstruction")
+    config = _fields(body.get("generationConfig"))
+    instruction = _fields(body.get("systemInstruction"))
     system = [
-        block
-        for part in dicts(instruction.get("parts") if isinstance(instruction, dict) else None)
-        for block in _content(part)
-        if block["type"] == "text"
+        block for part in _objects(instruction.get("parts")) for block in _content(part) if block["type"] == "text"
     ]
     if config.get("responseMimeType") == "application/json" and not _output_config(config).get("format"):
         system.append(_text("Answer with JSON only."))
@@ -280,7 +319,10 @@ def messages_request(
     if output := _output_config(config):
         result["output_config"] = output
     # Every call gets one result, directly after it, also when the user interrupted a tool.
-    return prepare_claude_request(result, Protocol.MESSAGES)
+    prepared = prepare_claude_request(result, Protocol.MESSAGES)
+    for message in prepared["messages"]:  # The Messages API wants results in front of any text.
+        message["content"].sort(key=lambda block: block["type"] != "tool_result")
+    return prepared
 
 
 # -- Answer ------------------------------------------------------------------
@@ -365,7 +407,10 @@ class GeminiStream:
 
     def feed(self, raw: bytes) -> bytes:
         return b"".join(
-            encode_chunk(chunk) for event in self.parser.feed(raw) for chunk in self._chunks(json.loads(event.data))
+            encode_chunk(chunk)
+            for event in self.parser.feed(raw)
+            if event.data != "[DONE]"
+            for chunk in self._chunks(json.loads(event.data))
         )
 
     def _chunks(self, event: dict[str, Any]) -> list[dict[str, Any]]:
@@ -396,6 +441,11 @@ class GeminiStream:
         elif kind == "message_delta":
             self.reason = _finish_reason(event["delta"].get("stop_reason"))
             self._count(event.get("usage"))
+        elif kind == "error":
+            # A native provider's own report. Without it the client would keep the half answer.
+            detail = event.get("error") or {}
+            status = 400 if detail.get("type") in _LASTING_ERRORS else 503
+            return [gemini_error(status, text_or_empty(detail.get("message")) or "the provider reported an error")]
         elif kind == "message_stop":
             missing = [] if self.answered or self.reason != "STOP" else [{"text": NO_ANSWER}]
             return [_answer(self.model, missing, self.reason, self.usage)]
@@ -415,7 +465,7 @@ class GeminiStream:
 def _arguments(raw: str) -> dict[str, Any]:
     try:
         value = json.loads(raw or "{}")
-    except ValueError:
+    except (ValueError, RecursionError):
         value = None
     # The tool then reports the mistake to the model.
     return value if isinstance(value, dict) else {"invalid_arguments": raw}
