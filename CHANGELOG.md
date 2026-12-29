@@ -13,6 +13,9 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   and remembers it for the model.
 - Client profile `copilot` for GitHub Copilot CLI, which speaks all three protocols. With
   `cli_notices`, waits stay inside the gateway and a final failure is shown once, in plain words.
+- Clients of the Gemini API, such as Google Antigravity CLI, can use any provider: the gateway
+  answers `generateContent` and `streamGenerateContent`. `gemini_model` sets the model of
+  every request.
 
 ### Fixed
 - The route checks behind the launchers' `doctor` command no longer fail every model that

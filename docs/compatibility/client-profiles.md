@@ -32,6 +32,22 @@ Compaction items and tools that run at Anthropic, such as web search, cannot be 
 
 Copilot CLI speaks Chat Completions, Responses and Messages, so give it the API the provider has. On a translated route `copilot` treats its Responses requests like those of Codex and its Messages requests like those of Claude Code.
 
+## Gemini API clients
+
+Antigravity CLI speaks only the Gemini API. The gateway rewrites its requests as Messages requests and the answers back, so the settings are those of a Messages client: profile `claude` in front of Chat Completions or Responses, and `strict` in front of Messages. Providers are never called with the Gemini API.
+
+Set `--gemini-model EXACT_MODEL_ID` (Python: `gemini_model=`). Every request then uses this model; Antigravity CLI names Google's own models for titles, web search and subagents.
+
+| In the request | What happens |
+| --- | --- |
+| `thinkingLevel` | Effort, at most `high` |
+| Schemas in the OpenAPI style | JSON Schema |
+| Pictures, PDFs and text files, also in tool results | Kept; a note replaces other media |
+| `topK`, safety settings, thought signatures | Left out |
+| Tools that run at Google, such as `googleSearch`, and cached content | Refused |
+
+An answer that breaks off ends with an error, because the client would otherwise keep the half as complete. An empty answer is requested once more and then replaced by a short note, because the client would repeat the request without end.
+
 ## Tool names and namespaces
 
 `--tool-names alias` gives function names that the target cannot hold a short alias, only for that request, and restores the name in the answer. The profiles turn it on; `--tool-names reject` turns it off. See [tools](tools.md#tool-names).

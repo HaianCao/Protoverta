@@ -1,6 +1,6 @@
 # HTTP API
 
-The gateway serves the endpoints of all three protocols on `http://127.0.0.1:<port>`. Each request is converted to the configured upstream protocol, or forwarded unchanged when the protocols match.
+The gateway serves the endpoints of all three protocols on `http://127.0.0.1:<port>`, and those of the Gemini API for clients that speak only that. Each request is converted to the configured upstream protocol, or forwarded unchanged when the protocols match.
 
 ## Endpoints
 
@@ -12,11 +12,13 @@ The gateway serves the endpoints of all three protocols on `http://127.0.0.1:<po
 | `POST /v1/responses` | Responses | JSON or SSE |
 | `POST /v1/responses/input_tokens` | Responses | Needs `--token-count-mode` |
 | `POST /v1/responses/compact` | Responses | Native Responses upstream only, not streamed |
+| `POST /v1beta/models/MODEL:generateContent` | Gemini | JSON; [converted](compatibility/client-profiles.md#gemini-api-clients) as a Messages request |
+| `POST /v1beta/models/MODEL:streamGenerateContent` | Gemini | SSE |
 | `GET /v1/models` | Messages or OpenAI list | Serves the session's model snapshot (set by the launchers); `anthropic-version` selects the Messages format |
 
 ## Authentication
 
-Send the inbound token as `Authorization: Bearer <token>`. `GET /v1/models` also accepts `x-api-key`, alone or together with `Authorization`, as long as every credential sent matches. Requests without a valid token get `401`.
+Send the inbound token as `Authorization: Bearer <token>`. `GET /v1/models` also accepts `x-api-key`, alone or together with `Authorization`, as long as every credential sent matches. Gemini clients send the token as `x-goog-api-key`. Requests without a valid token get `401`.
 
 ## Request headers
 
@@ -34,7 +36,7 @@ Send the inbound token as `Authorization: Bearer <token>`. `GET /v1/models` also
 
 ## Errors
 
-Errors use the envelope of the client's protocol. Messages clients receive `{"type": "error", "error": {...}}`; Chat Completions and Responses clients receive `{"error": {...}}`. The error object carries:
+Errors use the envelope of the client's protocol. Messages clients receive `{"type": "error", "error": {...}}`; Chat Completions and Responses clients receive `{"error": {...}}`, and Gemini clients `{"error": {"code", "message", "status"}}`. The error object carries:
 
 - `type`: the protocol's error type (for example `invalid_request_error`, `authentication_error`, `rate_limit_error`, `overloaded_error`, `api_error`);
 - `message`: a readable message with known secrets removed;

@@ -28,6 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--client-profile", choices=CLIENT_PROFILES, default="strict")
     parser.add_argument("--messages-usage-policy", choices=["strict", "deferred"], default="strict")
     parser.add_argument("--default-max-output-tokens", type=int)
+    parser.add_argument("--gemini-model", help="Use this model for every request of a Gemini API client")
     parser.add_argument(
         "--upstream-reasoning",
         choices=["provider_default", "disabled", "openrouter_disabled"],
@@ -161,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
             args.auth_style,
             client_profile=args.client_profile,
             default_max_output_tokens=args.default_max_output_tokens,
+            gemini_model=args.gemini_model,
             messages_usage_policy=args.messages_usage_policy,
             upstream_reasoning=args.upstream_reasoning,
             namespace_tools=args.namespace_tools,

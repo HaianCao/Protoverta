@@ -566,7 +566,7 @@ def _is_portable(schema: Any) -> bool:
 
 
 def prepare_claude_request(body: dict[str, Any], target: Protocol = Protocol.CHAT) -> dict[str, Any]:
-    """Claude Code's request with only what Chat and Responses providers understand."""
+    """Claude Code's request with only what other providers understand."""
     result = copy.deepcopy(_fields(body, *_CLAUDE_FIELDS))
     system = result.get("system")
     if isinstance(system, list):
@@ -594,7 +594,7 @@ def prepare_claude_request(body: dict[str, Any], target: Protocol = Protocol.CHA
             result["output_config"] = kept
     stops = result.pop("stop_sequences", None)
     # Responses has no such setting; Chat accepts up to four.
-    if target == Protocol.CHAT and isinstance(stops, list):
+    if target != Protocol.RESPONSES and isinstance(stops, list):
         stops = [stop for stop in stops if isinstance(stop, str) and stop][:4]
         if stops:
             result["stop_sequences"] = stops

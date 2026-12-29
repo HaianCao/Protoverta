@@ -79,6 +79,8 @@ class GatewayConfig:
     retry_log: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
     # Resend a refused request without its optional parts (see ``adaptation``).
     adapt_requests: bool = False
+    # The model of every request of a Gemini API client; those also name Google's own models.
+    gemini_model: str | None = None
     # Let the CLIs show waits and final failures (see ``cli_notices``).
     cli_notices: bool = False
 
@@ -271,6 +273,8 @@ class GatewayConfig:
             raise ValueError("messages_system_models must be a tuple of exact model IDs")
         if self.messages_system_models and self.upstream_protocol != Protocol.MESSAGES:
             raise ValueError("messages_system_models requires a Messages upstream")
+        if self.gemini_model is not None and (not isinstance(self.gemini_model, str) or not self.gemini_model.strip()):
+            raise ValueError("gemini_model must be a model ID")
         if self.default_max_output_tokens is not None and (
             isinstance(self.default_max_output_tokens, bool)
             or not isinstance(self.default_max_output_tokens, int)

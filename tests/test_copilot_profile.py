@@ -48,8 +48,8 @@ def test_a_final_failure_is_shown_once_with_advice(path, body, status, said):
 def test_failures_copilot_acts_on_keep_their_status():
     too_long = json.dumps({"error": {"code": "context_length_exceeded", "message": "too long"}}).encode()
     for protocol in ("chat", "messages", "responses"):
-        assert failure_answer(protocol, 400, too_long, copilot=True) is None
-        answer = failure_answer(protocol, 404, b'{"error":{"message":"model m not found"}}', copilot=True)
+        assert failure_answer(protocol, 400, too_long, at_once=True) is None
+        answer = failure_answer(protocol, 404, b'{"error":{"message":"model m not found"}}', at_once=True)
         assert answer is not None and answer.status == 404 and b"Choose another model in setup." in answer.body
 
 

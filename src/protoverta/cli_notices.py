@@ -13,7 +13,8 @@ to check the gateway when the provider has a problem.
 
 Copilot CLI shows a failure only after its own five retries, so waits stay
 inside the gateway for it. It would also name its own environment variables when
-a provider refuses the key.
+a provider refuses the key. Antigravity CLI shows no reason while it retries, so
+waits stay inside the gateway for it too.
 """
 
 from __future__ import annotations
@@ -150,18 +151,19 @@ def wait_answer(client: str, wait: ClientWait) -> Answer:
     return _codex_failure("server_error", wait.message)
 
 
-def _copilot_failure(protocol: str, status: int, message: str) -> Answer:
-    # Copilot CLI repeats 401, 429 and 5xx, but shows the message of a 422 at once.
+def _shown_at_once(protocol: str, status: int, message: str) -> Answer:
+    # These CLIs repeat 429 and some 5xx, but show the message of a 422 at once.
     error = {"type": "invalid_request_error", "message": message}
     body = {"type": "error", "error": error} if protocol == "messages" else {"error": error}
     status = status if status in _CLIENT_KNOWS else 422
     return Answer(status, "application/json; charset=utf-8", json.dumps(body).encode(), {})
 
 
-def failure_answer(client: str, status: int, raw: bytes, *, copilot: bool = False) -> Answer | None:
+def failure_answer(client: str, status: int, raw: bytes, *, at_once: bool = False) -> Answer | None:
     """A final failure in the client's terms; None when the client shows it well as it is.
 
-    ``client`` is the protocol it speaks. Only ``copilot`` speaks more than one.
+    ``client`` is the protocol it speaks. ``at_once`` is for CLIs that have no display of
+    their own for a failure and would repeat it: Copilot CLI and Antigravity CLI.
     """
     _, message = error_detail(raw)
     try:
@@ -179,8 +181,8 @@ def failure_answer(client: str, status: int, raw: bytes, *, copilot: bool = Fals
         text = message
     else:
         text = f"{explain(error_class, status, message)} {_WHAT_TO_DO.get(error_class, '')}".rstrip()
-    if copilot:
-        return _copilot_failure(client, status, text)
+    if at_once:
+        return _shown_at_once(client, status, text)
     if client == "responses":
         return _codex_failure("invalid_prompt", text)  # The one code after which Codex does not reconnect.
     if status in _CLIENT_KNOWS:

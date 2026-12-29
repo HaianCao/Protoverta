@@ -35,9 +35,12 @@ from .core import ConversionError, Protocol, _decode_usage, convert_response
 from .discovery import USER_AGENT
 from .error_classes import RetryPolicy, asked_output, error_detail, prompt_too_long
 from .errors import UnsupportedFeatureError
-from .failures import FailurePhase, gateway_failure
+from .failures import PROMPT_TOO_LONG_TOKEN, FailurePhase, gateway_failure
 from .gateway_config import GatewayConfig
 from .gateway_request import PreparedRequest, prepare_request
+from .gemini import KEEPALIVE, GeminiCall, GeminiStream, error_message, gemini_answer, gemini_call, gemini_error
+from .gemini import encode_chunk as encode_gemini
+from .gemini import messages_request as gemini_request
 from .harness_controls import guard_codex_closed_resume
 from .json_wire import decode_json, encode_json
 from .lenient_stream import portable_answer
@@ -287,6 +290,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
     _trace: RequestTrace
     #: The API the client speaks, which decides the shape of errors.
     _protocol: Protocol
+    #: The call of a Gemini client, which is a Messages client to everything but the wire.
+    _gemini: GeminiCall | None = None
     _request_path: str | None = None
     _context_headers: Mapping[str, str] = {}
     _response_started = False
@@ -433,6 +438,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self._write_answer(status, content_type, raw, headers)
 
     def _write_answer(self, status: int, content_type: str, raw: bytes, headers: Any) -> None:
+        if self._gemini is not None:
+            raw = encode_json(
+                gemini_answer(json.loads(raw)) if status < 400 else gemini_error(status, error_message(raw))
+            )
         self.send_response(status)
         self.send_header("X-Protoverta-Request-ID", self._trace.request_id)
         if self._trace.outcome == "truncated_output":
@@ -450,17 +459,36 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def _in_client_terms(self, status: int, raw: bytes, headers: Any) -> Answer | None:
         """A failure of a CLI's request that will not be repeated, as that CLI shows it best."""
         config = self.session.config
+        if not config.cli_notices:
+            return None
+        if self._gemini is not None:
+            return self._in_gemini_terms(status, raw, headers)
         copilot = config.client_profile == "copilot"
-        if not config.cli_notices or not self._trace.streaming or (self._protocol == Protocol.CHAT and not copilot):
+        if not self._trace.streaming or (self._protocol == Protocol.CHAT and not copilot):
             return None
         if headers and str(headers.get("x-should-retry") or "").strip().lower() == "true":
             return None
-        return failure_answer(self._protocol.value, status, raw, copilot=copilot)
+        return failure_answer(self._protocol.value, status, raw, at_once=copilot)
+
+    @staticmethod
+    def _in_gemini_terms(status: int, raw: bytes, headers: Any) -> Answer | None:
+        """Antigravity CLI repeats a 429 and 503 on its own, and shows the message of any other status."""
+        if headers and str(headers.get("x-should-retry") or "").strip().lower() == "true":
+            return Answer(503, "application/json; charset=utf-8", raw, {})
+        answer = failure_answer(Protocol.MESSAGES.value, status, raw, at_once=True)
+        if answer is None:  # The conversation is too long, which this CLI only notices before it sends.
+            message = error_message(raw).removeprefix(PROMPT_TOO_LONG_TOKEN).strip()
+            advice = (
+                f"The conversation is too long for this model: {message} Use /compact, or start a new conversation."
+            )
+            answer = Answer(status, "application/json; charset=utf-8", encode_json({"error": {"message": advice}}), {})
+        return answer
 
     # -- Requests ------------------------------------------------------------
 
     def _begin(self, protocol: Protocol, trace: RequestTrace) -> None:
         self._protocol = protocol
+        self._gemini = None
         self._trace = trace
         self._request_path = None
         self._context_headers = {}
@@ -556,13 +584,15 @@ class GatewayHandler(BaseHTTPRequestHandler):
             target: SplitResult | None = urlsplit(self.path)
         except ValueError:
             target = None
-        protocol = _PATHS.get(target.path) if target is not None else None
+        gemini = gemini_call(target) if target is not None else None
+        protocol = Protocol.MESSAGES if gemini is not None else _PATHS.get(target.path) if target is not None else None
         self._begin(
             protocol or Protocol.CHAT,
             RequestTrace(
                 protocol.value if protocol is not None else "unknown", self.session.config.upstream_protocol.value
             ),
         )
+        self._gemini = gemini
         try:
             if target is None:
                 self._error(400, "invalid request target", phase="request")
@@ -571,6 +601,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             if protocol is None:
                 self._error(404, "unsupported endpoint", phase="request")
                 return
+            if gemini is not None:
+                # Its query only selects the stream format, and may hold the key.
+                target = target._replace(query="")
             self._dispatch_post(target)
         except ConnectionError:
             self._trace.outcome = "client_disconnected"
@@ -584,7 +617,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _dispatch_post(self, target: SplitResult) -> None:
         token = self.headers.get("Authorization", "")
-        if not token.startswith("Bearer ") or not self._matches_token(token[7:]):
+        if self._gemini is not None:
+            authorized = self._matches_token(self.headers.get("x-goog-api-key"))
+        else:
+            authorized = token.startswith("Bearer ") and self._matches_token(token[7:])
+        if not authorized:
             self._error(401, "unauthorized", phase="request")
             return
         self._correlate()
@@ -658,6 +695,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
             payload = decode_json(scrub_unicode(raw))
         if not isinstance(payload, dict):
             raise ConversionError("request body must be a JSON object")
+        if self._gemini is not None:
+            config = self.session.config
+            return gemini_request(
+                payload, self._gemini, model=config.gemini_model, max_tokens=config.default_max_output_tokens
+            )
         return payload
 
     def _prepare(self, target: SplitResult, length: int) -> tuple[PreparedRequest, bytes] | None:
@@ -768,6 +810,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         watched = (
             config.cli_notices
             and config.client_profile != "copilot"
+            and self._gemini is None
             and self._protocol != Protocol.CHAT
             and shows_waits(prepared.client_request)
         )
@@ -1078,12 +1121,17 @@ class GatewayHandler(BaseHTTPRequestHandler):
             if self._protocol == Protocol.MESSAGES
             else b": protoverta keepalive\n\n"
         )
+        rewritten = GeminiStream() if self._gemini is not None else None
+        if rewritten is not None:
+            keepalive = KEEPALIVE
         writer = StreamHeartbeatWriter(self._send_bytes, budget, keepalive, interval=STREAM_HEARTBEAT_INTERVAL)
         headers = getattr(response, "headers", None)
 
         def write(raw: bytes) -> None:
             if not self._response_started:
                 self._send_stream_headers(headers)
+            if rewritten is not None:
+                raw = rewritten.feed(raw)
             if raw:
                 writer.write(raw)
                 self._trace.mark_first_payload()
@@ -1212,6 +1260,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
             if not self._response_started:
                 self._json(failure.status, failure.payload(self._protocol), self._retry_advice(exc, status))
                 return
+            if self._gemini is not None:
+                # A 503 makes Antigravity CLI ask again; without an error it would keep the half answer.
+                status = failure.status if self._is_pointless(exc, status) else 503
+                writer.write(encode_gemini(gemini_error(status, failure.message)), final_error=True)
+                return
             sequence = (
                 pipeline.encoder.sequence if isinstance(pipeline, StreamTranscoder) else pipeline.decoder.sequence + 1
             )
@@ -1238,7 +1291,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if isinstance(exc, EmptyAnswerError):
             # Asking again may help, and a second empty answer is accepted.
             return {"x-should-retry": "true"}
-        pointless = isinstance(
+        # With a retry policy the gateway has already retried.
+        return _DO_NOT_RETRY if self._is_pointless(exc, status) or self.session.retry_policy is not None else None
+
+    @staticmethod
+    def _is_pointless(exc: Exception, status: int) -> bool:
+        """Whether the same request would fail in the same way."""
+        return isinstance(
             exc,
             ToolPolicyViolation
             | UnsupportedReasoningError
@@ -1246,5 +1305,3 @@ class GatewayHandler(BaseHTTPRequestHandler):
             | StreamLimitError
             | DeadlineExceeded,
         ) or (isinstance(exc, UpstreamReportedError) and 400 <= status < 500 and status not in (408, 409, 429))
-        # With a retry policy the gateway has already retried.
-        return _DO_NOT_RETRY if pointless or self.session.retry_policy is not None else None
