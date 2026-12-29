@@ -175,3 +175,17 @@ def test_only_text_with_escapes_is_looked_at_more_closely():
     assert halves.mend({"text": "a" + FIRST}) == {"text": "a"}
     assert halves.concerns('{"text": "plain"}')
     assert halves.mend({"text": SECOND + "b"}) == {"text": "😀b"}
+
+
+def test_a_second_half_without_a_first_is_replaced():
+    halves = HalfCharacters()
+    assert halves.mend({"text": SECOND + "b"}) == {"text": "\ufffdb"}
+    assert halves.mend({"text": "a" + FIRST}) == {"text": "a"}
+    assert halves.mend({"text": "b"}) == {"text": "b"}
+    assert not halves.waiting
+
+
+def test_a_half_in_a_field_name_waits_for_nothing():
+    halves = HalfCharacters()
+    assert halves.mend({"a" + FIRST: "b"}) == {"a\ufffd": "b"}
+    assert not halves.waiting

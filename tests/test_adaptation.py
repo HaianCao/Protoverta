@@ -10,7 +10,9 @@ from urllib.request import Request
 
 import pytest
 
+from protoverta import adaptation
 from protoverta.adaptation import RequestAdapter
+from protoverta.core import Protocol
 from protoverta.error_classes import RetryPolicy, prompt_too_long
 from protoverta.resources import RequestBudget
 from protoverta.retry import RetryState, open_with_policy
@@ -659,6 +661,35 @@ def test_alternatives_constants_and_lists_survive_in_simple_schemas():
     assert simple["one"] == {"type": "integer", "description": "d"}
     assert simple["many"] == {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "number"}}]}
     assert simple["fixed"]["enum"] == ["x"]
+
+
+def test_leaving_out_blank_text_keeps_everything_else():
+    body = {
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "keep me"}, {"type": "text", "text": " "}]},
+            {"role": "assistant", "content": []},
+            {"role": "user", "content": [{"type": "text", "text": "\n"}]},
+        ]
+    }
+    adaptation._messages_unusual_content(body)
+    assert body["messages"][0]["content"] == [{"type": "text", "text": "keep me"}]
+    assert body["messages"][1]["content"] == []
+    assert body["messages"][2]["content"][0]["text"]
+
+
+def test_replaced_call_ids_do_not_touch_what_is_not_a_call():
+    body = {
+        "messages": [
+            {"role": "assistant", "tool_calls": [{"id": "bad id!", "function": {"name": "f"}}, {"id": 5}]},
+            {"role": "tool", "tool_call_id": "bad id!", "content": "a"},
+            {"role": "tool", "tool_call_id": "unknown", "content": "b"},
+        ]
+    }
+    adaptation._plain_call_ids(body, Protocol.CHAT)
+    calls, known, unknown = body["messages"]
+    assert known["tool_call_id"] == calls["tool_calls"][0]["id"] != "bad id!"
+    assert calls["tool_calls"][1]["id"] == 5
+    assert unknown["tool_call_id"] == "unknown"
 
 
 def test_a_goal_note_of_codex_does_not_block_the_conversation():

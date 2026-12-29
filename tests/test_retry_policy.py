@@ -12,7 +12,7 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 from protoverta.core import Protocol
-from protoverta.error_classes import DEFAULT_RETRY_CLASSES, RetryPolicy, classify, describe, named_wait
+from protoverta.error_classes import DEFAULT_RETRY_CLASSES, RetryPolicy, classify, describe, named_wait, other_apis
 from protoverta.retry import RetryRun, RetryState, _stream_verdict, read_until_output
 from protoverta.server import GatewayConfig, GatewayHTTPServer, make_handler
 from protoverta.sse import SSEEvent
@@ -444,6 +444,22 @@ def test_a_server_that_ignores_streaming_is_read_at_the_first_attempt():
 def test_the_verdict_on_a_body_without_events(body, verdict):
     chunks = iter([body, b""])
     assert read_until_output(lambda: next(chunks), "chat", 1000)[1] == verdict
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_a_redirect_is_not_tried_again(status):
+    assert classify(status, b"") == "invalid_request"
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(401, "auth"), (402, "billing"), (408, "network"), (429, "rate_limit"), (529, "overloaded")],
+)
+def test_statuses_that_never_speak_about_the_api(status, expected):
+    refusal = {"error": {"message": "The model m is only available via the /v1/responses endpoint"}}
+    assert classify(status, refusal) == expected
+    assert other_apis(status, refusal, "chat") == ()
+    assert other_apis(400, refusal, "chat") == ("responses",)
 
 
 def test_a_long_odd_message_is_classified_quickly():

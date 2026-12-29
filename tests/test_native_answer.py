@@ -230,3 +230,59 @@ def test_no_value_in_any_field_breaks_the_completion(events, odd):
         for original, body in zip(events, damaged, strict=True):
             for event in completer.feed(SSEEvent(original["type"], json.dumps(body))):
                 encode_sse(event.event, event.data)
+
+
+def last(protocol, *bodies):
+    """The last event a client gets for ``bodies``, sent without event names."""
+    completer = AnswerCompleter(protocol)
+    return [ready for body in bodies for ready in completer.feed(SSEEvent("message", json.dumps(body)))][-1]
+
+
+@pytest.mark.parametrize("missing", ["input_tokens", "output_tokens"])
+def test_usage_without_a_basic_count_is_left_out(missing):
+    def final(response):
+        del response["usage"][missing]
+        return response
+
+    assert json.loads(last("responses", *responses(final)).data)["response"]["usage"] is None
+
+
+@pytest.mark.parametrize("count", [0, 5, 5.0, 2**63 - 1])
+def test_every_possible_count_is_kept(count):
+    def final(response):
+        response["usage"] = {"input_tokens": count, "output_tokens": 0}
+        return response
+
+    usage = json.loads(last("responses", *responses(final)).data)["response"]["usage"]
+    assert usage == {"input_tokens": int(count), "output_tokens": 0, "total_tokens": int(count)}
+
+
+@pytest.mark.parametrize("written", ["", None, 7])
+def test_an_unusable_response_id_is_replaced(written):
+    known = last("responses", *responses(lambda response: {**response, "id": written}))
+    assert json.loads(known.data)["response"]["id"] == "r1"
+    unknown = last("responses", *responses(lambda response: {**response, "id": written}, created=False))
+    assert json.loads(unknown.data)["response"]["id"].startswith("resp_")
+
+
+def test_the_first_response_id_counts():
+    later = {"type": "response.in_progress", "response": {"id": "r2"}}
+    events = responses(lambda response: {**response, "id": ""})
+    assert json.loads(last("responses", events[0], later, *events[1:]).data)["response"]["id"] == "r1"
+
+
+def test_items_are_announced_only_by_the_final_response():
+    early = {"type": "response.in_progress", "response": {"id": "r1", "output": [ITEM]}}
+    assert len(AnswerCompleter("responses").feed(SSEEvent("response.in_progress", json.dumps(early)))) == 1
+
+
+def test_an_unnamed_event_gets_the_name_of_its_type():
+    body = {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "a"}}
+    assert last("messages", body) == SSEEvent("content_block_delta", json.dumps(body))
+
+
+@pytest.mark.parametrize("response", [None, {"status": "completed"}])
+def test_a_failure_event_that_does_not_report_a_failure_is_refused(response):
+    events = [responses()[0], {"type": "response.failed", "response": response}]
+    with pytest.raises(StreamError):
+        relayed("responses", wire(events))
