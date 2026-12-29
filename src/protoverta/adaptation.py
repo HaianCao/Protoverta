@@ -71,7 +71,10 @@ _FAILURES_WITH_FILES = 2
 _FILES_REST_SECONDS = 600.0
 _RESULT_FIELD = {Protocol.CHAT: b'"tool_call_id"', Protocol.MESSAGES: b'"tool_use_id"', Protocol.RESPONSES: b'_output"'}
 _JSON_ONLY = "Answer with JSON only, following this JSON schema:\n"
-_NO_PICTURE = "[A picture or file was left out: this model or provider does not accept it]"
+_NO_PICTURE = (
+    "[A picture or file was left out: this model or provider cannot read it. "
+    "Opening it again will not help; tell the user if the task needs it.]"
+)
 
 
 def _drop(body: Body, *names: str) -> None:
