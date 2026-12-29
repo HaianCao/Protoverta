@@ -134,7 +134,7 @@ _STATUS_CLASSES: dict[int, ErrorClass] = {
 
 # Many gateways refuse an account without credit with 401 or 403, as they refuse a wrong key.
 _NO_CREDIT = re.compile(
-    r"insufficient[ _](\w+[ _]){0,2}(credit|quota|balance|funds)|out of credit|额度不足|余额不足", re.IGNORECASE
+    r"insufficient[ _](\w{1,20}[ _]){0,2}(credit|quota|balance|funds)|out of credit|额度不足|余额不足", re.IGNORECASE
 )
 
 # A used-up allowance answers 429 like a short burst limit, but waiting a minute

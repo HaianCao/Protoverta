@@ -4,6 +4,7 @@ import io
 import json
 import socket
 import threading
+import time
 from contextlib import contextmanager
 from email.message import Message
 from urllib.error import HTTPError, URLError
@@ -443,3 +444,10 @@ def test_a_server_that_ignores_streaming_is_read_at_the_first_attempt():
 def test_the_verdict_on_a_body_without_events(body, verdict):
     chunks = iter([body, b""])
     assert read_until_output(lambda: next(chunks), "chat", 1000)[1] == verdict
+
+
+def test_a_long_odd_message_is_classified_quickly():
+    started = time.monotonic()
+    for text in ("insufficient_" * 1000, "insufficient_" + "_" * 9000, "insufficient_" + "a_" * 6000):
+        assert classify(403, {"error": {"message": text}}) == "auth"
+    assert time.monotonic() - started < 1
