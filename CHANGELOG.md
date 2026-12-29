@@ -15,6 +15,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   `cli_notices`, waits stay inside the gateway and a final failure is shown once, in plain words.
 
 ### Fixed
+- The route checks behind the launchers' `doctor` command no longer fail every model that
+  reasons before it answers.
 - A Responses stream whose reasoning items have no status, as with OpenAI, can be translated
   for a client that is not shown the reasoning.
 - An emoji that a provider cut in half between two events no longer fails the whole answer;
