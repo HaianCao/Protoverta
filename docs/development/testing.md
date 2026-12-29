@@ -18,7 +18,7 @@ python scripts/check_types.py
 | Official OpenAI and Anthropic SDKs as clients ([details](conformance.md)) | `sdk-test` | `python scripts/check_sdk.py` |
 | Generated streams (Hypothesis) | `fuzz-test` | `python scripts/check_fuzz.py` |
 | Branch coverage of all three projects | `coverage-test` | `python scripts/check_coverage.py --codex-source ../free-codex-cli --claude-source ../free-claude-cli` |
-| Modules the launchers share are identical | – | `python scripts/check_launcher_sync.py --codex-source ../free-codex-cli --claude-source ../free-claude-cli` |
+| Modules the launchers share are identical | – | `python scripts/check_launcher_sync.py --codex-source ../free-codex-cli --claude-source ../free-claude-cli --copilot-source ../free-copilot-cli` |
 
 ## With the real CLIs
 

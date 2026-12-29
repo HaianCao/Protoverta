@@ -31,8 +31,8 @@ Every name exported from `protoverta` needs a docstring; CI checks this.
   change, and for the streaming and non-streaming paths.
 - Never commit API keys, private conversations or real provider responses that
   contain personal data. Live provider checks are opt-in (`--allow-live`).
-- Keep the two launchers in mind: modules shared verbatim by CodexApter and
-  ClaudApter are checked by `scripts/check_launcher_sync.py`.
+- Keep the launchers in mind: modules shared verbatim by CodexApter, ClaudApter
+  and CopilApter are checked by `scripts/check_launcher_sync.py`.
 - Update `CHANGELOG.md` under "Unreleased" and the relevant page in `docs/`.
 - CI runs on Windows and Ubuntu with Python 3.11, 3.13 and 3.14.
 
