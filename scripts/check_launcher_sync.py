@@ -1,6 +1,6 @@
 """Fail when modules shared verbatim by the launchers drift apart.
 
-CodexApter, ClaudApter and CopilApter keep separate copies of a few
+CodexApter, ClaudApter, CopilApter and AntigravApter keep separate copies of a few
 security/transport helpers so each launcher stays installable on its own. A fix
 applied to one copy must reach the others; this check makes a missed copy
 visible. Package names and each launcher's own error class are normalized before
@@ -28,11 +28,16 @@ SHARED_MODULES = (
     "web_security.py",
     "web_template.html",
 )
-PACKAGES = {"codex": "codexapter", "claude": "claudapter", "copilot": "copilapter"}
+PACKAGES = {"codex": "codexapter", "claude": "claudapter", "copilot": "copilapter", "antigravity": "antigravapter"}
 # Each launcher raises its own error type from otherwise identical code.
-ERRORS = {"codex": "ConfigError", "claude": "ClaudapterError", "copilot": "CopilapterError"}
-# Copilot CLI is always reached through the gateway.
-NOT_NEEDED = {"copilot": {"retry_relay.py"}}
+ERRORS = {
+    "codex": "ConfigError",
+    "claude": "ClaudapterError",
+    "copilot": "CopilapterError",
+    "antigravity": "AntigravError",
+}
+# These CLIs are always reached through the gateway.
+NOT_NEEDED = {"copilot": {"retry_relay.py"}, "antigravity": {"retry_relay.py"}}
 
 
 def _normalized(path: Path, launcher: str) -> list[str]:
@@ -66,8 +71,14 @@ def main() -> int:
     parser.add_argument("--codex-source", type=Path, required=True)
     parser.add_argument("--claude-source", type=Path, required=True)
     parser.add_argument("--copilot-source", type=Path)
+    parser.add_argument("--antigravity-source", type=Path)
     args = parser.parse_args()
-    sources = {"codex": args.codex_source, "claude": args.claude_source, "copilot": args.copilot_source}
+    sources = {
+        "codex": args.codex_source,
+        "claude": args.claude_source,
+        "copilot": args.copilot_source,
+        "antigravity": args.antigravity_source,
+    }
     reports = drift({launcher: source for launcher, source in sources.items() if source is not None})
     for report in reports:
         print(report, file=sys.stderr)
