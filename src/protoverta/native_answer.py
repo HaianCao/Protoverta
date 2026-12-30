@@ -530,8 +530,8 @@ class _ChatEvents:
                 delta = {**delta, "tool_calls": calls}
         if carries_output(delta):
             self.spoken.add(index)
-        elif choice.get("finish_reason") not in (None, "", "length") and (bare := self._without_input(index)):
-            delta = {**delta, "tool_calls": bare}
+        if choice.get("finish_reason") not in (None, "", "length") and (bare := self._without_input(index)):
+            delta = {**delta, "tool_calls": [*dicts(delta.get("tool_calls")), *bare]}
         if choice.get("finish_reason"):
             self.finished.add(index)
         return _with(choice, index=index, delta=delta)
