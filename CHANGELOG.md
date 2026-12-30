@@ -55,6 +55,11 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   is sent as text instead.
 - A model that calls a tool that does not exist is told the real names on every route, also when the
   provider has the same API as the CLI and in the launchers' Direct mode.
+- A tool call or text that only the final event of a Responses stream holds is no longer lost, and no
+  call runs twice. A Chat Completions stream that repeats the whole message in its last chunk no longer
+  shows the text twice.
+- A Chat Completions call to a tool without parameters gets the empty input that some providers leave out.
+- An answer that reached the output limit in the middle of a tool call keeps its text.
 
 ## [0.5.0] - 2026-12-26
 
