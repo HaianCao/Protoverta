@@ -483,16 +483,12 @@ class StreamDecoder:
                     raise UnsupportedStreamFeatureError("refusal")
                 continue
             if field not in {"role", "content", "tool_calls"} and (
-                field not in {"refusal", "annotations", "reasoning", "reasoning_content", "reasoning_details"}
+                field not in {"annotations", "reasoning", "reasoning_content", "reasoning_details"}
                 or value not in (None, "", [])
             ):
                 raise StreamError(f"unsupported Chat delta field: {field}")
         if delta.get("role") not in (None, "assistant"):
             raise StreamError("Chat delta has a non-assistant role")
-        if delta.get("refusal") is not None and not isinstance(delta["refusal"], str):
-            raise StreamError("Chat refusal must be a string or null")
-        if delta.get("refusal"):
-            raise UnsupportedStreamFeatureError("refusal")
         if delta.get("audio") or delta.get("function_call"):
             raise StreamError("unsupported Chat delta field")
         content = delta.get("content")
