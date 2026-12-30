@@ -15,6 +15,8 @@ _PIECE = 64 * 1024
 
 def uncompressed(response: Any) -> Any:
     """The response, or a reader of its content when a proxy compressed it."""
+    if isinstance(response, _Uncompressed):
+        return response
     headers = getattr(response, "headers", None)
     encoding = headers.get("Content-Encoding") if headers is not None else None
     if not isinstance(encoding, str) or encoding.strip().lower() not in {"gzip", "x-gzip", "deflate"}:
