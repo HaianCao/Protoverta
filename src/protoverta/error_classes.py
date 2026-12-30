@@ -512,5 +512,7 @@ class RetryPolicy:
 def describe(error_class: ErrorClass, status: int | None, body: object) -> str:
     """One bounded log line: class, status and the provider's message."""
     _, message = error_detail(body)
+    if message.lstrip().startswith("<"):
+        message = ""  # An HTML error page.
     label = f"HTTP {status}" if status is not None else "no HTTP answer"
     return f"{error_class} ({label}){': ' + ' '.join(message.split())[:300] if message else ''}"

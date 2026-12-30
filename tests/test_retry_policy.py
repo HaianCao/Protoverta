@@ -136,6 +136,12 @@ def test_other_error_shapes_are_read(status, body, kind, words):
     assert words in describe(kind, status, raw)
 
 
+def test_a_web_page_is_not_quoted_in_the_log():
+    assert (
+        describe("server", 502, b"\n<!DOCTYPE html><html><title>502 Bad Gateway</title></html>") == "server (HTTP 502)"
+    )
+
+
 def test_stream_and_transport_failures():
     assert classify(None, transport=True) == "network"
     assert classify(None, None, stream_before_output=True) == "stream_interrupted"
