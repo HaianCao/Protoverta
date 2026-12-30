@@ -11,6 +11,7 @@ it is. An answer that was cut off stays cut off.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import uuid
 from collections.abc import Iterable
@@ -294,6 +295,23 @@ def _is_object(text: str) -> bool:
         return False
 
 
+def _arguments(call: Body) -> str:
+    arguments = call.get("arguments")
+    return as_json(arguments) if isinstance(arguments, dict) else text_or_empty(arguments)
+
+
+def _call_content(item: Body) -> tuple[str, ...]:
+    """What a call does, whatever its ID and the layout of its JSON; empty for other items."""
+    if item["type"] == "function_call":
+        arguments = _arguments(item) or "{}"
+        with contextlib.suppress(ValueError, RecursionError):
+            arguments = json.dumps(json.loads(arguments), sort_keys=True)
+        return "function_call", text_or_empty(item.get("name")), arguments
+    if item["type"] == "custom_tool_call":
+        return "custom_tool_call", text_or_empty(item.get("name")), text_or_empty(item.get("input"))
+    return ()
+
+
 class _ResponsesEvents:
     """The events of one Responses stream."""
 
@@ -305,6 +323,9 @@ class _ResponsesEvents:
         self.open: dict[int, Body] = {}
         self.finished: set[str] = set()
         self.items_finished = False
+        #: The finished calls by their content, and whether any text was sent.
+        self.calls: set[tuple[str, ...]] = set()
+        self.spoken = False
         #: Text and tool input as streamed, for an item whose end lacks them.
         self.streamed: dict[int, str] = {}
 
@@ -358,6 +379,7 @@ class _ResponsesEvents:
                 {"type": "response.output_item.added", "output_index": body.get("output_index"), "item": item}
             )
             index = before[-1]["output_index"]
+        self.spoken = self.spoken or is_text and bool(piece)
         if index is None:
             return [body]
         if isinstance(piece, str) and (is_text or kind == "response.function_call_arguments.delta"):
@@ -383,11 +405,7 @@ class _ResponsesEvents:
         streamed = self.streamed.pop(index, "")
         self.items_finished = True
         if item["type"] == "function_call":
-            arguments = item.get("arguments")
-            if isinstance(arguments, dict):
-                arguments = as_json(arguments)
-            elif not isinstance(arguments, str) or not arguments:
-                arguments = streamed or "{}"
+            arguments = _arguments(item) or streamed or "{}"
             item = _with(
                 item,
                 call_id=text_or_empty(item.get("call_id"))
@@ -406,8 +424,30 @@ class _ResponsesEvents:
             if not usable or not content and streamed:
                 item = _with(item, content=[{"type": "output_text", "text": streamed, "annotations": []}])
             item = _with(item, role=text_or_empty(item.get("role")) or "assistant")
+            self.spoken = True
         self.finished |= {_identity(item), _identity(known)}
+        if content := _call_content(item):
+            self.calls.add(content)
         return item
+
+    def _listed(self, output: list[Body], *, whole: bool) -> list[tuple[int, Body]]:
+        """The calls and messages that only the final list has.
+
+        A list may name its items anew, so calls are compared by content as well.
+        """
+        found = []
+        spoken = self.spoken
+        for item in output:
+            if item["type"] == "message":
+                missing = not spoken
+            elif item["type"] == "function_call":
+                missing = _is_object(_arguments(item) or "{}")
+            else:
+                missing = item["type"] == "custom_tool_call" and whole
+            if missing and _identity(item) not in self.finished - {""} and _call_content(item) not in self.calls:
+                index = self.numbers.new(None)
+                found.append((index, self._whole(index, item)))
+        return found
 
     def _completed(self, kind: str, body: Body) -> list[Body]:
         response = _dict(body.get("response"))
@@ -419,10 +459,11 @@ class _ResponsesEvents:
                 given = [item for item in output if _identity(item) and _identity(item) == _identity(known)]
                 item = given[0] if given else known
                 if item.get("type") == "function_call" and not _is_object(
-                    text_or_empty(item.get("arguments")) or self.streamed.get(index, "")
+                    _arguments(item) or self.streamed.get(index, "")
                 ):
                     continue  # Cut off; it must not run.
                 ended.append((index, self._whole(index, item)))
+            ended += self._listed(output, whole=kind == "response.completed")
         else:
             ended = [(index, self._whole(index, item)) for index, item in enumerate(output)]
         self.ended = True
@@ -468,7 +509,9 @@ class _ChatEvents:
 
     def _choice(self, choice: Body) -> Body | None:
         index = _count(choice.get("index")) or 0
-        delta = _dict(choice["delta"] if isinstance(choice.get("delta"), dict) else choice.get("message"))
+        delta = _dict(choice.get("delta"))
+        if not delta and index not in self.spoken:
+            delta = _dict(choice.get("message"))  # Some servers repeat the whole answer in the last chunk.
         if index in self.finished:
             if not carries_output(delta):
                 return None

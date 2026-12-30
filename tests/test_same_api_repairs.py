@@ -297,3 +297,50 @@ def test_a_connection_closed_after_the_stop_reason_is_a_whole_answer():
         raw = wire(protocol, events).removesuffix(b"data: [DONE]\n\n")
         assert understood(protocol, relayed(protocol, raw)) == EXPECTED
     assert AnswerCompleter("messages").finish() == AnswerCompleter("chat").finish() == []
+
+
+FINAL = RESPONSES[-1]
+SECOND = {**CALL, "id": "i3", "call_id": "c2", "arguments": '{"a":2}'}
+CALLED = ("Read", INPUT)
+
+
+def with_output(*items):
+    return {**FINAL, "response": {**FINAL["response"], "output": list(items)}}
+
+
+@pytest.mark.parametrize(
+    ("events", "expected"),
+    [
+        ([*RESPONSES[:4], FINAL], ["Hello", CALLED]),
+        ([RESPONSES[2], FINAL], ["Hello", CALLED]),
+        ([*RESPONSES[:7], with_output(TEXT, CALL, SECOND)], ["Hello", CALLED, ("Read", '{"a":2}')]),
+        ([*RESPONSES[4:7], with_output(CALL, TEXT)], ["Hello", CALLED]),
+        ([*RESPONSES[4:7], with_output(TEXT, CALL)], ["Hello", CALLED]),
+        # The list names the call anew; it must not run twice.
+        ([*RESPONSES[:7], with_output(TEXT, {**CALL, "call_id": "new", "id": "new", "arguments": '{ "a": 1 }'})], None),
+        ([*RESPONSES[:7], with_output(CALL, TEXT)], None),
+        # Cut off.
+        ([*RESPONSES[:4], with_output(TEXT, {**CALL, "arguments": '{"a":'})], ["Hello"]),
+    ],
+)
+def test_what_only_the_final_list_has_is_delivered_once(events, expected):
+    raw = wire("responses", copy.deepcopy(events))
+    expected = sorted(EXPECTED if expected is None else expected, key=str)
+    assert sorted(understood("responses", relayed("responses", raw)), key=str) == expected
+    assert sorted(understood(*converted("responses", raw)), key=str) == expected
+
+
+def test_a_freeform_call_only_in_the_final_list_reaches_codex():
+    patch = {"type": "custom_tool_call", "id": "x", "call_id": "cx", "name": "apply_patch", "input": "*** Begin Patch"}
+    raw = relayed("responses", wire("responses", [*RESPONSES[:4], with_output(TEXT, patch)]))
+    assert raw.count(b'"type": "response.output_item.done"') == 2
+    assert b'"output_index": 1, "item": {"type": "custom_tool_call"' in raw
+
+
+def test_a_last_chunk_with_the_whole_message_does_not_repeat_it():
+    last = chunk({}, "stop")
+    last["choices"][0]["message"] = {"role": "assistant", "content": "Hello"}
+    for events in ([chunk({"content": "Hello"}), last], [last]):
+        raw = wire("chat", events)
+        assert understood("chat", relayed("chat", raw)) == ["Hello"]
+        assert understood(*converted("chat", raw)) == ["Hello"]

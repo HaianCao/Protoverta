@@ -71,6 +71,14 @@ def _once_decoded(raw: str) -> str:
     return inner if isinstance(inner, str) and _is_object(inner) else raw
 
 
+def _same_input(first: str, second: str) -> bool:
+    """Whether two JSON texts hold the same tool input."""
+    try:
+        return bool(json.loads(first) == json.loads(second))
+    except (ValueError, RecursionError):
+        return first == second
+
+
 def _argument_text(value: Any) -> str:
     """Tool input as JSON text; some servers send the object itself."""
     if value is None:
@@ -386,7 +394,9 @@ class LenientDecoder(StreamDecoder):
         if choice.get("error"):
             raise self._error(choice)
         deltas = self._begin(body.get("model"))
-        delta = _dict(choice.get("delta")) or _dict(choice.get("message"))
+        delta = _dict(choice.get("delta"))
+        if not delta and not (self.saw_text or self.saw_tool or self.partials):
+            delta = _dict(choice.get("message"))  # Some servers repeat the whole answer in the last chunk.
         thought = next((delta[key] for key in ("reasoning_content", "reasoning") if delta.get(key)), None)
         if thought is not None or delta.get("reasoning_details"):
             deltas += self._think(thought)
@@ -523,16 +533,35 @@ class LenientDecoder(StreamDecoder):
             deltas += self._argue(index, _argument_text(item.get("arguments")))
         return deltas + self._end(index, truncated=item.get("status") == "incomplete")
 
+    def _listed_call(self, item: dict[str, Any]) -> list[Delta]:
+        """A call of the final list: the rest of one that was streamed, or one that only the list has.
+
+        The IDs may differ between the two, and no call must run twice.
+        """
+        name = self._tool_name(item.get("name"))
+        arguments = call_arguments(_once_decoded(_argument_text(item.get("arguments"))))
+        same = [index for index, tool in self.tools.items() if tool.call_id == item.get("call_id")] or [
+            index
+            for index, tool in self.tools.items()
+            if tool.name == name
+            and (not tool.closed or _same_input(call_arguments(_once_decoded(tool.arguments)), arguments))
+        ]
+        if same:
+            return self._output_item(same[0], item)
+        return self._output_item(max(self.tools, default=-1) + 1, item) if _is_object(arguments) else []
+
     def _finish_output(self, response: dict[str, Any], kind: str) -> list[Delta]:
         if response.get("error"):
             raise self._error(response)
         deltas = self._begin(response.get("model"))
         output = response.get("output")
-        streamed = self.saw_text or self.saw_tool
+        said, streamed = self.saw_text, self.saw_text or self.saw_tool
         for index, item in enumerate(output if isinstance(output, list) else []):
-            # Only a server that streamed no items needs its final list read.
-            if not streamed or index in self.tools:
-                deltas += self._output_item(index, _dict(item))
+            item = _dict(item)
+            if streamed and item.get("type") == "function_call":
+                deltas += self._listed_call(item)
+            elif not streamed or item.get("type") == "message" and not said:
+                deltas += self._output_item(index, item)
         self._usage(response.get("usage"))
         self._tier(response.get("service_tier"))
         if kind == "response.incomplete" or response.get("status") == "incomplete":
