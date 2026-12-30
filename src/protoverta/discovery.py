@@ -16,6 +16,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from . import __version__
 from .capabilities import provider_prefix
+from .compression import uncompressed
 from .resources import RequestBudget, attach_budget, positive_number
 from .transport import DeadlineHTTPHandler, DeadlineHTTPSHandler
 
@@ -344,7 +345,7 @@ def fetch_catalog(
             url = base + policy.path + ("?" + urlencode(query) if query else "")
             request = Request(url, headers={"User-Agent": USER_AGENT, **headers}, method="GET")
             attach_budget(request, budget)
-            with opener(request, timeout=budget.remaining()) as response:
+            with uncompressed(opener(request, timeout=budget.remaining())) as response:
                 raw = bytearray()
                 while True:
                     chunk = budget.read(response, min(4096, policy.max_bytes + 1 - consumed), streaming=True)

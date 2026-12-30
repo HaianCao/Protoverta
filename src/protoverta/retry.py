@@ -20,6 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 from .cli_notices import MOST_NOTICES, SHORTEST_NOTICE, ClientWait, wait_message
+from .compression import uncompressed
 from .error_classes import ErrorClass, RetryPolicy, classify, describe, named_wait, other_apis
 from .resources import ClientDisconnected, DeadlineExceeded, NoAnswer
 from .sse import SSEParser
@@ -115,7 +116,7 @@ def open_with_retry(
     for index in range(attempts):
         lease = admission.acquire() if admission else None
         try:
-            response = opener(request, timeout=budget.remaining())
+            response = uncompressed(opener(request, timeout=budget.remaining()))
             return response, lease
         except HTTPError as exc:
             delay = retry_after(exc.headers)
@@ -583,11 +584,11 @@ def open_with_policy(
         if streaming and policy.enabled:
             budget.begin_attempt(None if asked_again else _FIRST_PATIENCE * budget.progress_timeout)
         try:
-            response = opener(request, timeout=budget.remaining())
+            response = uncompressed(opener(request, timeout=budget.remaining()))
         except HTTPError as exc:
             end_attempt()
             try:
-                body = exc.read(_ERROR_BODY_BYTES) if exc.fp is not None else b""
+                body = uncompressed(exc).read(_ERROR_BODY_BYTES) if exc.fp is not None else b""
             except (OSError, ValueError, HTTPException):
                 body = b""
             exc.close()
