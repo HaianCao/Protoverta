@@ -168,6 +168,9 @@ class _MessagesEvents:
             if earlier in self.fresh and self.open[earlier] == block:
                 return []  # The same event twice.
             before = self._end(earlier)
+        for other in self.open:
+            if self._kind(other) != "tool_use" and (held := self.initial.pop(other, "")):
+                before += self._content(other, held)  # That block has no end; its text comes first.
         index = self.numbers.new(body.get("index"))
         self.open[index] = block
         self.fresh.add(index)
