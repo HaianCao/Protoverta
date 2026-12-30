@@ -165,10 +165,10 @@ def _decode_usage(usage: dict[str, Any], source: Protocol) -> Usage:
     if source == Protocol.MESSAGES and inputs is not None:
         inputs += (read or 0) + (creation or 0)
     # Providers disagree on whether totals include these subtotals (xAI counts
-    # reasoning separately). A contradictory subtotal is unknown, not zero.
-    if inputs is not None and (read or 0) + (creation or 0) > inputs:
+    # reasoning separately). A contradictory subtotal, or one without its total, is unknown, not zero.
+    if inputs is None or (read or 0) + (creation or 0) > inputs:
         read = creation = None
-    if outputs is not None and (reasoning or 0) > outputs:
+    if outputs is None or (reasoning or 0) > outputs:
         reasoning = None
     return {
         "input_tokens": inputs,

@@ -140,6 +140,17 @@ def test_contradictory_usage_details_are_unknown_not_zero():
     assert usage.get("output_tokens_details", {}).get("reasoning_tokens") != 9
 
 
+def test_cached_tokens_without_a_total_are_unknown():
+    usage = {"completion_tokens": 3, "prompt_tokens_details": {"cached_tokens": 5}}
+    body = {
+        "model": "m",
+        "choices": [{"message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+        "usage": usage,
+    }
+    result = convert_response(body, "chat", "messages", messages_usage_policy="deferred")
+    assert result["usage"] == {"input_tokens": 0, "output_tokens": 3}
+
+
 # History that Claude Code and Codex really resend.
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 USE = [{"type": "tool_use", "id": i, "name": "ls", "input": {}} for i in ("a", "b")]

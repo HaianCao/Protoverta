@@ -47,7 +47,16 @@ class _MessagesOrder:
 
     def feed(self, delta: Delta) -> list[Delta]:
         if delta.kind == "start":
-            return [replace(delta, input_tokens=0, output_tokens=0)]
+            return [
+                replace(
+                    delta,
+                    input_tokens=0,
+                    output_tokens=0,
+                    cached_input_tokens=None,
+                    cache_creation_input_tokens=None,
+                    reasoning_output_tokens=None,
+                )
+            ]
         if delta.kind == "finish":
             if self.blocks:
                 raise StreamError("Messages conversion finished with queued blocks")
