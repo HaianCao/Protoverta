@@ -553,7 +553,8 @@ class StreamValidator:
             raise StreamError("stream already finished")
         tail = b""
         if self.plain is not None and self.plain.strip():
-            tail = self._forward(native_events(json_answer(bytes(self.plain)), self.decoder.protocol))
+            events = native_events(json_answer(bytes(self.plain)), self.decoder.protocol)
+            tail = self._forward(events if self.completer is None else _completed(self.completer, events))
         elif self.completer is not None:
             # The last event may lack its blank line.
             tail = self._forward([*self._parse(b"\n\n"), *self.completer.finish()])

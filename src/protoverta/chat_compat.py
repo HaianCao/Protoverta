@@ -132,6 +132,17 @@ class ToolDeltas:
         return result
 
 
+def message_delta(message: Any) -> dict[str, Any]:
+    """A whole message in place of a delta; its calls are separate, whatever they lack."""
+    if not isinstance(message, dict):
+        return {}
+    calls = message.get("tool_calls")
+    if not isinstance(calls, list):
+        return message
+    numbered = [{**call, "index": index} for index, call in enumerate(calls) if isinstance(call, dict)]
+    return {**message, "tool_calls": numbered}
+
+
 def carries_output(delta: dict[str, Any], *, ignore: Iterable[str] = ("role",)) -> bool:
     """Whether a stream delta still holds content (used after a choice finished)."""
     skipped = set(ignore)

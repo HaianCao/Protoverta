@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .chat_compat import call_arguments
+from .chat_compat import call_arguments, message_delta
 from .cli_requests import scrub_unicode
 from .core import ConversionError, Protocol, _arguments
 from .errors import UnsupportedFeatureError
@@ -399,7 +399,7 @@ class LenientDecoder(StreamDecoder):
         deltas = self._begin(body.get("model"))
         delta = _dict(choice.get("delta"))
         if not delta and not (self.said or self.saw_tool or self.partials):
-            delta = _dict(choice.get("message"))  # Some servers repeat the whole answer in the last chunk.
+            delta = message_delta(choice.get("message"))  # Some servers repeat the whole answer in the last chunk.
         thought = next((delta[key] for key in ("reasoning_content", "reasoning") if delta.get(key)), None)
         if thought is not None or delta.get("reasoning_details"):
             deltas += self._think(thought)
@@ -613,7 +613,7 @@ def _message_events(body: dict[str, Any]) -> list[dict[str, Any]]:
                 deltas.append({"type": "signature_delta", "signature": block["signature"]})
             block = {**block, "thinking": "", "signature": ""}
         elif kind == "tool_use":
-            deltas = [{"type": "input_json_delta", "partial_json": json.dumps(block.get("input") or {})}]
+            deltas = [{"type": "input_json_delta", "partial_json": _argument_text(block.get("input") or {})}]
             block = {**block, "input": {}}
         events.append({"type": "content_block_start", "index": index, "content_block": block})
         events += [{"type": "content_block_delta", "index": index, "delta": delta} for delta in deltas]
@@ -643,10 +643,9 @@ def _chat_events(body: dict[str, Any]) -> list[dict[str, Any]]:
         message = choice.get("message") if isinstance(choice, dict) else None
         if not isinstance(message, dict):
             raise StreamError("the provider sent an answer without a message")
-        delta = dict(message)
-        if isinstance(delta.get("tool_calls"), list):
-            delta["tool_calls"] = [{"index": index, **call} for index, call in enumerate(delta["tool_calls"])]
-        choices.append({**choice, "delta": delta, "finish_reason": choice.get("finish_reason") or "stop"})
+        choices.append(
+            {**choice, "delta": message_delta(message), "finish_reason": choice.get("finish_reason") or "stop"}
+        )
         del choices[-1]["message"]
     return [{**body, "object": "chat.completion.chunk", "choices": choices}]
 

@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Iterable
 from typing import Any
 
-from .chat_compat import ToolDeltas, carries_output
+from .chat_compat import ToolDeltas, carries_output, message_delta
 from .core import Protocol
 from .half_characters import HalfCharacters
 from .json_shapes import as_json, dicts, text_or_empty
@@ -539,7 +539,7 @@ class _ChatEvents:
         index = _count(choice.get("index")) or 0
         delta = _dict(choice.get("delta"))
         if not delta and index not in self.spoken:
-            delta = _dict(choice.get("message"))  # Some servers repeat the whole answer in the last chunk.
+            delta = message_delta(choice.get("message"))  # Some servers repeat the whole answer in the last chunk.
         if index in self.finished:
             if not carries_output(delta):
                 return None
