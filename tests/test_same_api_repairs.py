@@ -245,6 +245,14 @@ def test_a_block_after_the_stop_reason_is_kept():
     assert understood("messages", relayed("messages", wire("messages", events))) == EXPECTED
 
 
+def test_usage_after_the_stop_reason_is_reported_with_it():
+    stop = {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"input_tokens": 9}}
+    usage = {"type": "message_delta", "delta": {}, "usage": {"output_tokens": 5}}
+    raw = relayed("messages", wire("messages", [*MESSAGES[:7], stop, usage, MESSAGES[8]]))
+    ends = [json.loads(event.data) for event in SSEParser().feed(raw) if event.event == "message_delta"]
+    assert ends == [{**usage, "delta": stop["delta"], "usage": {"input_tokens": 9, "output_tokens": 5}}]
+
+
 def test_thinking_keeps_its_signature():
     thinking = {"type": "thinking", "thinking": "", "signature": ""}
     events = [

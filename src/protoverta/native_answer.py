@@ -247,7 +247,13 @@ class _MessagesEvents:
         usage = _dict(body.get("usage"))
         if _count(usage.get("output_tokens")) is None:
             usage = {**usage, "output_tokens": self.output_tokens}
-        body = _with(body, delta=delta, usage=_whole_counts(usage, "output_tokens"))
+        usage = _whole_counts(usage, "output_tokens")
+        self.output_tokens = usage["output_tokens"]
+        if self.last is not None:  # Some servers send the usage after the stop reason.
+            usage = {**self.last["usage"], **usage}
+            delta = delta if stopped else self.last["delta"]
+            stopped = True
+        body = _with(body, delta=delta, usage=usage)
         if not stopped:
             return [body]
         self.last = body
