@@ -25,6 +25,16 @@ USAGE = {
 }
 
 
+MESSAGE = {
+    "id": "m",
+    "type": "message",
+    "role": "assistant",
+    "model": "small",
+    "content": [],
+    "usage": {"input_tokens": 9, "output_tokens": 0},
+}
+
+
 def responses(final=None, *, created=True, done=True):
     base = {"id": "r1", "object": "response", "status": "completed", "output": [ITEM], "usage": USAGE}
     events = [
@@ -41,7 +51,7 @@ def responses(final=None, *, created=True, done=True):
 
 def messages():
     return [
-        {"type": "message_start", "message": {"id": "m", "role": "assistant", "content": [], "usage": {}}},
+        {"type": "message_start", "message": MESSAGE},
         {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
         {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hi"}},
         {"type": "content_block_stop", "index": 0},
@@ -157,31 +167,41 @@ def test_a_content_block_without_its_end_gets_one():
     assert [body for _, body in relayed("messages", wire(events))] == messages()
 
 
+BLOCK = {"type": "tool_use", "id": "t", "name": "Read", "input": {}}
+CONTENT = {"type": "input_json_delta", "partial_json": "{}"}
+ENDS = [("message_delta", None), ("message_stop", None)]
+STOPPED = {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 1}}
+
+
 def sent_by(events):
     completer = AnswerCompleter("messages")
-    sent = [ready for event in events for ready in completer.feed(SSEEvent(event["type"], json.dumps(event)))]
+    start = {"type": "message_start", "message": MESSAGE}
+    sent = [ready for event in [start, *events] for ready in completer.feed(SSEEvent(event["type"], json.dumps(event)))]
+    assert sent.pop(0).event == "message_start"
     return [(event.event.removeprefix("content_block_"), json.loads(event.data).get("index")) for event in sent]
 
 
 def test_overlapping_content_blocks_are_ended_once():
-    start = [{"type": "content_block_start", "index": index, "content_block": {}} for index in (0, 1)]
-    late = {"type": "content_block_delta", "index": 0, "delta": {}}
+    start = [{"type": "content_block_start", "index": index, "content_block": BLOCK} for index in (0, 1)]
+    late = {"type": "content_block_delta", "index": 0, "delta": CONTENT}
     stop = [{"type": "content_block_stop", "index": index} for index in (0, 1)]
-    end = {"type": "message_delta", "delta": {}}
-    order = [("start", 0), ("start", 1), ("delta", 0), ("stop", 0), ("stop", 1), ("message_delta", None)]
-    assert sent_by([*start, late, *stop, end]) == order
-    assert sent_by([*start, late, end]) == order
+    end = [STOPPED, {"type": "message_stop"}]
+    order = [("start", 0), ("start", 1), ("delta", 0), ("stop", 0), ("stop", 1), *ENDS]
+    assert sent_by([*start, late, *stop, *end]) == order
+    assert sent_by([*start, late, *end]) == order
 
 
 def test_a_block_that_starts_again_ends_the_one_before():
-    start = {"type": "content_block_start", "index": 0, "content_block": {}}
-    assert sent_by([start, start, {"type": "message_stop"}]) == [
+    start = {"type": "content_block_start", "index": 0, "content_block": BLOCK}
+    other = {**start, "content_block": {**BLOCK, "id": "u"}}
+    assert sent_by([start, other, {"type": "message_stop"}]) == [
         ("start", 0),
         ("stop", 0),
-        ("start", 0),
-        ("stop", 0),
-        ("message_stop", None),
+        ("start", 1),
+        ("stop", 1),
+        *ENDS,
     ]
+    assert sent_by([start, start, {"type": "message_stop"}]) == [("start", 0), ("stop", 0), *ENDS]
 
 
 def test_the_blank_line_after_the_last_event_may_be_missing():
@@ -191,7 +211,7 @@ def test_the_blank_line_after_the_last_event_may_be_missing():
 
 
 def test_an_answer_that_was_cut_off_is_still_a_failure():
-    for events in (messages()[:-1], responses()[:-1]):
+    for events in (messages()[:-2], responses()[:-1]):
         with pytest.raises(StreamError):
             relayed("messages" if events[0]["type"] == "message_start" else "responses", wire(events))
 
@@ -201,7 +221,7 @@ def test_an_answer_that_was_cut_off_is_still_a_failure():
 )
 def test_unreadable_events_are_passed_on(data):
     event = SSEEvent("message", data)
-    for protocol in ("chat", "messages", "responses"):
+    for protocol in ("messages", "responses"):
         assert AnswerCompleter(protocol).feed(event) == [event]
 
 

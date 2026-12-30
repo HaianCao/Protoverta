@@ -88,6 +88,10 @@ class _MessagesOrder:
         return ready
 
 
+def _completed(completer: AnswerCompleter, events: Iterable[SSEEvent]) -> list[SSEEvent]:
+    return [complete for event in events for complete in completer.feed(event)]
+
+
 class StreamTranscoder:
     """Translate complete SSE events as transport bytes arrive.
 
@@ -130,6 +134,7 @@ class StreamTranscoder:
             )
         self.order = _MessagesOrder(max_pending_bytes) if cross_messages else None
         self.lenient = decoder
+        self.completer = None if decoder is None else AnswerCompleter(self.source)
         self.parser = SSEParser(errors="strict" if decoder is None else "replace")
         #: The start of a body that is not a stream; None once events were seen.
         self.plain: bytearray | None = None if decoder is None else bytearray()
@@ -176,9 +181,10 @@ class StreamTranscoder:
 
     def _parse(self, chunk: bytes) -> list[SSEEvent]:
         try:
-            return self.parser.feed(chunk)
+            events = self.parser.feed(chunk)
         except (UnicodeError, ValueError) as exc:
             raise StreamError(str(exc)) from exc
+        return events if self.completer is None else _completed(self.completer, events)
 
     def _translate(self, events: Iterable[SSEEvent]) -> bytes:
         output = bytearray()
@@ -227,9 +233,13 @@ class StreamTranscoder:
         if self._closed:
             raise StreamError("stream already finished")
         tail = b""
-        if self.lenient is not None:
+        if self.completer is not None:
             # Some servers close without the blank line that ends an event.
-            answer = answer_events(json_answer(bytes(self.plain)), self.source) if self.plain else self._parse(b"\n\n")
+            answer = (
+                answer_events(json_answer(bytes(self.plain)), self.source)
+                if self.plain
+                else [*self._parse(b"\n\n"), *self.completer.finish()]
+            )
             tail = self._translate(answer)
         try:
             self.parser.finish(strict=True)
@@ -353,6 +363,8 @@ class _LifecycleValidator:
                     raise StreamError("invalid native Chat choice")
                 index = self._index(choice, "index")
                 if index in self.finished_choices:
+                    if self.tolerant:
+                        continue
                     delta = choice.get("delta")
                     if (
                         isinstance(delta, dict)
@@ -472,7 +484,7 @@ class StreamValidator:
         event_guard: Callable[[SSEEvent], object] | None = None,
         tolerant: bool = False,
     ) -> None:
-        self.parser = SSEParser()
+        self.parser = SSEParser(errors="replace" if tolerant else "strict")
         #: The body of a server that ignored ``stream: true``; None once events were seen.
         self.plain: bytearray | None = bytearray() if tolerant else None
         self.reads_whole = False
@@ -495,16 +507,17 @@ class StreamValidator:
             if self.reads_whole or not start:
                 return b""
             chunk, self.plain = bytes(self.plain), None
+        return self._forward(self._parse(chunk))
+
+    def _parse(self, chunk: bytes) -> list[SSEEvent]:
         try:
             events = self.parser.feed(chunk)
         except (UnicodeError, ValueError) as exc:
             raise StreamError(str(exc)) from exc
-        return self._forward(events)
+        return events if self.completer is None else _completed(self.completer, events)
 
     def _forward(self, events: Iterable[SSEEvent]) -> bytes:
         output = bytearray()
-        if self.completer is not None:
-            events = [complete for event in events for complete in self.completer.feed(event)]
         for event in events:
             self.limits.observe(event)
             if self.completer is not None and self.decoder.ended:
@@ -532,7 +545,8 @@ class StreamValidator:
         if self.plain is not None and self.plain.strip():
             tail = self._forward(native_events(json_answer(bytes(self.plain)), self.decoder.protocol))
         elif self.completer is not None:
-            tail = self._forward(self.parser.feed(b"\n\n"))  # The last event may lack its blank line.
+            # The last event may lack its blank line.
+            tail = self._forward([*self._parse(b"\n\n"), *self.completer.finish()])
         try:
             self.parser.finish(strict=True)
         except (UnicodeError, ValueError) as exc:

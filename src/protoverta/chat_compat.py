@@ -62,7 +62,11 @@ class ToolDeltas:
             known = [position for position, value in self._ids.items() if value == call_id]
             if known:
                 return known[0]
-            return self._next() if starts_call or self._latest is None else self._latest
+            if not starts_call and self._latest is not None:
+                return self._latest
+            following = self._next()
+            self._position.setdefault(following, following)  # Later chunks may name it.
+            return following
         if type(index) is not int or index < 0:
             return index  # The strict decoder reports it.
         position = self._position.get(index)
