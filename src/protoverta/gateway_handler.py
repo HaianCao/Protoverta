@@ -1140,8 +1140,18 @@ class GatewayHandler(BaseHTTPRequestHandler):
         # HTTP 200 is sent only once there is content. A first block that is not supported can then
         # still be answered with an HTTP error.
         initial = bytearray()
+        lost: Exception | None = None
         try:
-            while chunk := budget.read(response, 4096 if hasattr(response, "read1") else 1, streaming=True):
+            # A CLI's answer is over with its last event, even if the connection stays open.
+            while not (self._tolerant and pipeline.decoder.ended):
+                try:
+                    chunk = budget.read(response, 4096 if hasattr(response, "read1") else 1, streaming=True)
+                except (OSError, HTTPException) as exc:
+                    if isinstance(exc, ClientDisconnected) or not self._tolerant:
+                        raise
+                    lost, chunk = exc, b""
+                if not chunk:
+                    break
                 previous_progress = pipeline.limits.progress
                 initial += pipeline.feed(chunk)
                 if pipeline.limits.progress > previous_progress:
@@ -1156,7 +1166,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 write(bytes(initial))
                 initial.clear()
             writer.close()  # No keepalive may follow the last event.
-            write(bytes(initial) + pipeline.finish())
+            try:
+                rest = pipeline.finish()
+            except StreamError:
+                if lost is not None:  # The reason why the answer is not whole.
+                    raise lost from None
+                raise
+            write(bytes(initial) + rest)
             self._trace_stream(pipeline.decoder)
         except (StreamError, UnicodeError, OSError, HTTPException) as exc:
             writer.close()
