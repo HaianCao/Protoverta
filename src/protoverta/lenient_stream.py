@@ -151,6 +151,8 @@ class LenientDecoder(StreamDecoder):
         #: Whitespace that is only worth sending when text follows it.
         self.blank = ""
         self.text_open = False
+        #: Whether the answer had text, shown or still held back.
+        self.said = False
         #: Text already sent per Responses (output, content) index.
         self.sent: dict[tuple[int, int], str] = {}
         self.latest = 0
@@ -220,6 +222,7 @@ class LenientDecoder(StreamDecoder):
     def _say(self, text: str) -> list[Delta]:
         """Answer text, after reasoning and tool calls written into it are set apart."""
         deltas: list[Delta] = []
+        self.said = self.said or bool(text.strip())
         if self.thoughts is not None and text:
             thought, text = self.thoughts.feed(text)
             deltas = self._think(thought) if thought.strip() else []
@@ -395,7 +398,7 @@ class LenientDecoder(StreamDecoder):
             raise self._error(choice)
         deltas = self._begin(body.get("model"))
         delta = _dict(choice.get("delta"))
-        if not delta and not (self.saw_text or self.saw_tool or self.partials):
+        if not delta and not (self.said or self.saw_tool or self.partials):
             delta = _dict(choice.get("message"))  # Some servers repeat the whole answer in the last chunk.
         thought = next((delta[key] for key in ("reasoning_content", "reasoning") if delta.get(key)), None)
         if thought is not None or delta.get("reasoning_details"):
@@ -555,7 +558,7 @@ class LenientDecoder(StreamDecoder):
             raise self._error(response)
         deltas = self._begin(response.get("model"))
         output = response.get("output")
-        said, streamed = self.saw_text, self.saw_text or self.saw_tool
+        said, streamed = self.said, self.said or self.saw_tool
         for index, item in enumerate(output if isinstance(output, list) else []):
             item = _dict(item)
             if streamed and item.get("type") == "function_call":
