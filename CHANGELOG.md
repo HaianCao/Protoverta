@@ -60,6 +60,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   shows the text twice.
 - A Chat Completions call to a tool without parameters gets the empty input that some providers leave out.
 - An answer that reached the output limit in the middle of a tool call keeps its text.
+- Parallel Chat Completions calls stay apart when the server sends neither their number nor their ID.
+- A whole JSON answer in the client's own API is completed like a stream: missing IDs, and input sent as an object.
 
 ## [0.5.0] - 2026-12-26
 
