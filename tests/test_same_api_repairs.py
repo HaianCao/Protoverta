@@ -6,6 +6,7 @@ the CLI when the stream is only passed on.
 """
 
 import copy
+import itertools
 import json
 
 import pytest
@@ -344,3 +345,54 @@ def test_a_last_chunk_with_the_whole_message_does_not_repeat_it():
         raw = wire("chat", events)
         assert understood("chat", relayed("chat", raw)) == ["Hello"]
         assert understood(*converted("chat", raw)) == ["Hello"]
+
+
+def test_a_call_without_input_gets_an_empty_object():
+    named = CHAT[:2]
+    for end, arguments in ((CHAT[3], "{}"), (chunk({}, "length"), "")):
+        assert understood("chat", relayed("chat", wire("chat", [*named, end]))) == ["Hello", ("Read", arguments)]
+    assert understood("chat", relayed("chat", wire("chat", named))) == ["Hello", ("Read", "{}")]
+    events = [*RESPONSES[:5], with_output()]
+    assert understood("responses", relayed("responses", wire("responses", events))) == ["Hello", ("Read", "{}")]
+
+
+def test_an_answer_cut_off_inside_a_call_keeps_its_text():
+    events = copy.deepcopy(RESPONSES[:6])
+    events[-1]["delta"] = '{"a":'
+    details = {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}
+    end = {"type": "response.incomplete", "response": {**RESPONSE, **details}}
+    raw = relayed("responses", wire("responses", [*events, end]))
+    assert raw.count(b"event: response.output_item.done") == 1
+    assert b"event: response.incomplete" in raw
+
+
+def said(events):
+    """What the events still say about the text and the call of ``RESPONSES``."""
+    kinds = {(event["type"], event.get("output_index")) for event in events}
+    whole = [event["item"] for event in events if event["type"] == "response.output_item.done"] + events[-1][
+        "response"
+    ]["output"]
+    text = ("response.output_text.delta", 0) in kinds or TEXT in whole
+    streamed = {("response.output_item.added", 1), ("response.function_call_arguments.delta", 1)} <= kinds
+    return [*(["Hello"] if text else []), *([CALLED] if streamed or CALL in whole else [])]
+
+
+@pytest.mark.parametrize("output", [[TEXT, CALL], [CALL], [TEXT], []], ids=["both", "call", "text", "none"])
+def test_whatever_events_are_missing_the_rest_arrives_once(output):
+    for size in range(len(RESPONSES)):
+        for kept in itertools.combinations(RESPONSES[:-1], size):
+            events = [*kept, with_output(*output)]
+            raw = wire("responses", events)
+            for got in (codex_items(raw), understood(*converted("responses", raw)) if said(events) else []):
+                got = [entry for entry in got if entry != ("Read", "{}")]
+                assert sorted(got, key=str) == sorted(said(events), key=str), events
+
+
+def codex_items(raw):
+    items = [
+        body["item"]
+        for body in map(json.loads, (e.data for e in SSEParser().feed(relayed("responses", raw))))
+        if body["type"] == "response.output_item.done"
+    ]
+    texts = [part["text"] for entry in items if entry["type"] == "message" for part in entry["content"]]
+    return texts + [(entry["name"], entry["arguments"]) for entry in items if entry["type"] == "function_call"]

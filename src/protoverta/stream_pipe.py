@@ -458,7 +458,8 @@ class _LifecycleValidator:
         elif kind in {"response.completed", "response.incomplete"}:
             response = body.get("response")
             expected = "completed" if kind == "response.completed" else "incomplete"
-            if self.open_items or not isinstance(response, dict) or response.get("status") != expected:
+            cut_off = self.tolerant and expected == "incomplete"
+            if self.open_items and not cut_off or not isinstance(response, dict) or response.get("status") != expected:
                 raise StreamError("Responses terminal event disagrees with lifecycle")
             if (
                 kind == "response.incomplete"

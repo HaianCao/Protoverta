@@ -458,8 +458,10 @@ class _ResponsesEvents:
             for index, known in list(self.open.items()):
                 given = [item for item in output if _identity(item) and _identity(item) == _identity(known)]
                 item = given[0] if given else known
-                if item.get("type") == "function_call" and not _is_object(
-                    _arguments(item) or self.streamed.get(index, "")
+                if (
+                    kind == "response.incomplete"
+                    and item.get("type") == "function_call"
+                    and not _is_object(_arguments(item) or self.streamed.get(index, ""))
                 ):
                     continue  # Cut off; it must not run.
                 ended.append((index, self._whole(index, item)))
@@ -490,6 +492,8 @@ class _ChatEvents:
         self.tools: dict[int, ToolDeltas] = {}
         #: The name of each call that was announced, by choice and position.
         self.names: dict[tuple[int, object], str] = {}
+        #: The calls without any input so far.
+        self.bare: set[tuple[int, object]] = set()
         #: The choices with output so far, and those that finished.
         self.spoken: set[int] = set()
         self.finished: set[int] = set()
@@ -526,6 +530,8 @@ class _ChatEvents:
                 delta = {**delta, "tool_calls": calls}
         if carries_output(delta):
             self.spoken.add(index)
+        elif choice.get("finish_reason") not in (None, "", "length") and (bare := self._without_input(index)):
+            delta = {**delta, "tool_calls": bare}
         if choice.get("finish_reason"):
             self.finished.add(index)
         return _with(choice, index=index, delta=delta)
@@ -542,11 +548,20 @@ class _ChatEvents:
             if name == self.names[place]:  # Clients join the pieces of a name.
                 complete["function"] = {key: value for key, value in function.items() if key != "name"}
         elif complete.get("id") or name:
+            self.bare.add(place)
             if place not in self.names:
                 complete.setdefault("id", f"call_{uuid.uuid4().hex[:24]}")
                 complete.setdefault("type", "function")
             self.names[place] = name
+        if text_or_empty(function.get("arguments")).strip():
+            self.bare.discard(place)
         return call if complete == call else complete
+
+    def _without_input(self, choice: int) -> list[Body]:
+        """The missing input of calls to tools without parameters; clients parse it as JSON."""
+        places = sorted((place for place in self.bare if place[0] == choice), key=str)
+        self.bare.difference_update(places)
+        return [{"index": place[1], "function": {"arguments": "{}"}} for place in places]
 
     def finish(self) -> list[SSEEvent]:
         whole = self.finished and not self.ended and not self.spoken - self.finished
@@ -562,7 +577,7 @@ class _ChatEvents:
         choices: list[Body] = [
             {
                 "index": index,
-                "delta": {},
+                "delta": {"tool_calls": bare} if (bare := self._without_input(index)) else {},
                 "finish_reason": "tool_calls" if any(place[0] == index for place in self.names) else "stop",
             }
             for index in open_choices
