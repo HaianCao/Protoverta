@@ -37,6 +37,11 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
   parts of it: the ID, status or token total of the final response, usage details, event
   names, sequence numbers, or the end of an item. Codex used to ask up to nine times for
   an answer it already had. `protoverta.native_answer.AnswerCompleter` adds the parts.
+  Blocks and items without a usable number, content placed in the start of a block, and a
+  missing last event are repaired as well.
+- A finished answer counts as finished when the connection then breaks or stays open, and
+  answers that a proxy compressed unasked are read.
+- `input_tokens` is never negative when a provider reports cached tokens without a total.
 - Codex no longer rejects a finished answer when the provider reports cache writes but no
   cache reads: `input_tokens_details` always has `cached_tokens`.
 - An account without credit is reported as that, also when the provider answers 401 or 403. It used to be reported as a refused key.
