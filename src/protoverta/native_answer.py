@@ -449,6 +449,28 @@ class _ResponsesEvents:
                 found.append((index, self._whole(index, item)))
         return found
 
+    def _final_form(self, index: int, known: Body, output: list[Body]) -> Body:
+        """An unfinished item as the final list has it; a call without input may have another ID there."""
+        for item in output:
+            if _identity(item) and _identity(item) == _identity(known):
+                return item
+        if known["type"] == "function_call" and not self.streamed.get(index):
+            taken = (self.finished | {_identity(other) for other in self.open.values()}) - {""}
+            streamed = {
+                _call_content({**other, "arguments": self.streamed[place]})
+                for place, other in self.open.items()
+                if self.streamed.get(place)
+            }
+            for item in output:
+                if (
+                    item["type"] == "function_call"
+                    and text_or_empty(known.get("name")) in ("", item.get("name"))
+                    and _identity(item) not in taken
+                    and _call_content(item) not in self.calls | streamed
+                ):
+                    return item
+        return known
+
     def _completed(self, kind: str, body: Body) -> list[Body]:
         response = _dict(body.get("response"))
         output = [item for item in dicts(response.get("output")) if isinstance(item.get("type"), str)]
@@ -456,8 +478,7 @@ class _ResponsesEvents:
         # With some items finished the numbering is the provider's own, and a call must never run twice.
         if self.items_finished or self.open:
             for index, known in list(self.open.items()):
-                given = [item for item in output if _identity(item) and _identity(item) == _identity(known)]
-                item = given[0] if given else known
+                item = self._final_form(index, known, output)
                 if (
                     kind == "response.incomplete"
                     and item.get("type") == "function_call"
