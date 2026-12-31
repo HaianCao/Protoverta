@@ -5,7 +5,7 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 0.3.0 were previews (`0.3.0aN`). The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.6.1] - 2026-12-31
 
 ### Fixed
 - A request far above the size limit gets the answer that says so. The connection used to break
@@ -283,6 +283,7 @@ fixed in 0.3.0a10); the tag was removed.
 Earlier previews (0.3.0a5 and 0.3.0a6) are described in their
 [GitHub releases](https://github.com/HaianCao/Protoverta/releases).
 
+[0.6.1]: https://github.com/HaianCao/Protoverta/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/HaianCao/Protoverta/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/HaianCao/Protoverta/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/HaianCao/Protoverta/compare/v0.3.0...v0.4.0
