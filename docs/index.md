@@ -119,7 +119,7 @@ Pure Python 3.11+, fully typed public API, attested releases with SHA-256 checks
 
 Native routes forward payloads unchanged while validating stream framing and lifecycle. Translated routes cover the portable subset; see the [compatibility guides](compatibility/index.md) for each feature's exact contract.
 
-## Using Codex CLI or Claude Code?
+## Using a coding CLI?
 
 You do not need to configure the gateway yourself. The launchers install and run Protoverta for you:
 
@@ -138,6 +138,20 @@ OpenAI Codex CLI with Responses, Chat Completions or Messages providers. Command
 :link: https://github.com/HaianCao/ClaudApter
 
 Claude Code with Messages, Chat Completions or Responses providers. Command: `claude-ca`.
+:::
+
+:::{grid-item-card} CopilApter
+:class-card: pv-card
+:link: https://github.com/HaianCao/CopilApter
+
+GitHub Copilot CLI with Chat Completions, Responses or Messages providers. Command: `copilot-ca`.
+:::
+
+:::{grid-item-card} AntigravApter
+:class-card: pv-card
+:link: https://github.com/HaianCao/AntigravApter
+
+Google Antigravity CLI with Chat Completions, Responses or Messages providers. Command: `agy-ca`.
 :::
 
 ::::
