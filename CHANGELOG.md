@@ -5,6 +5,12 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 0.3.0 were previews (`0.3.0aN`). The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+- A request far above the size limit gets the answer that says so. The connection used to break
+  before a client on Linux or macOS had read it.
+
 ## [0.6.0] - 2026-12-31
 
 GitHub Copilot CLI and Google Antigravity CLI can use any provider, and incomplete answers of

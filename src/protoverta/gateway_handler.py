@@ -11,6 +11,7 @@ import contextlib
 import copy
 import io
 import json
+import math
 import secrets
 import socket
 import threading
@@ -135,11 +136,11 @@ def _classify_stream_failure(exc: BaseException, feature: str | None) -> tuple[s
     return "invalid_stream", "invalid_stream"
 
 
-def half_close_and_drain(connection: socket.socket, *, limit: int) -> None:
+def half_close_and_drain(connection: socket.socket, *, limit: float = math.inf) -> None:
     """Finish a reply sent before the request was read, so close() does not reset.
 
-    Closing a socket with unread request bytes makes Windows send RST, which
-    can discard the reply the client has not read yet.
+    Closing a socket with unread request bytes sends RST, which can discard the reply
+    the client has not read yet or stop it while it still sends. The wait ends after a second.
     """
     try:
         connection.shutdown(socket.SHUT_WR)
@@ -613,7 +614,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self._trace.emit(self.session.observer)
             if self._response_started and not self._body_read:
                 self.close_connection = True
-                half_close_and_drain(self.connection, limit=self.session.config.max_body_bytes)
+                half_close_and_drain(self.connection)
 
     def _dispatch_post(self, target: SplitResult) -> None:
         token = self.headers.get("Authorization", "")
