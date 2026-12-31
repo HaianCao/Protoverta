@@ -5,7 +5,10 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 0.3.0 were previews (`0.3.0aN`). The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-31
+
+GitHub Copilot CLI and Google Antigravity CLI can use any provider, and incomplete answers of
+providers are completed instead of failing or losing a part.
 
 ### Added
 - With `adapt_requests`, a model that the provider serves only through another of its
@@ -44,7 +47,8 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 - `input_tokens` is never negative when a provider reports cached tokens without a total.
 - Codex no longer rejects a finished answer when the provider reports cache writes but no
   cache reads: `input_tokens_details` always has `cached_tokens`.
-- An account without credit is reported as that, also when the provider answers 401 or 403. It used to be reported as a refused key.
+- An account without credit is reported as that, also when the provider answers 401 or 403.
+  It used to be reported as a refused key.
 - A Codex conversation goes on after switching to a stricter Responses provider, also when its history
   holds freeform, shell or tool search calls, or a call whose input the model wrote as broken JSON.
 - A conversation goes on when the provider says that earlier reasoning or items belong to another
@@ -273,6 +277,7 @@ fixed in 0.3.0a10); the tag was removed.
 Earlier previews (0.3.0a5 and 0.3.0a6) are described in their
 [GitHub releases](https://github.com/HaianCao/Protoverta/releases).
 
+[0.6.0]: https://github.com/HaianCao/Protoverta/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/HaianCao/Protoverta/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/HaianCao/Protoverta/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/HaianCao/Protoverta/compare/v0.3.0a11...v0.3.0
