@@ -103,7 +103,7 @@ _MESSAGE_RULES: tuple[tuple[str, ErrorClass], ...] = (
     (r"rate.?limit|too many requests", "rate_limit"),
     (_CONTENT_POLICY.pattern, "content_policy"),
     (
-        r"\bis required\b|extra inputs|unsupported (parameter|value|field)|invalid (type|value|request|json|(api )?parameter)|must be (a|an|one of)|unexpected value",
+        r"\bis required\b|extra inputs|unsupported (parameter|value|field)|invalid (type|value|request|json|(api )?parameter)|must be (a|an|one of)|unexpected value|failed to deserialize|did not match any variant",
         "invalid_request",
     ),
 )
@@ -128,9 +128,14 @@ _STATUS_CLASSES: dict[int, ErrorClass] = {
     504: "server",
     529: "overloaded",
     # Statements about the request or the address; the same request gets the same answer.
-    **dict.fromkeys((405, 406, 411, 414, 415, 417, 431, 501, 505), "invalid_request"),
+    **dict.fromkeys((301, 302, 303, 307, 308, 405, 406, 411, 414, 415, 417, 431, 501, 505), "invalid_request"),
 }
 
+
+# Many gateways refuse an account without credit with 401 or 403, as they refuse a wrong key.
+_NO_CREDIT = re.compile(
+    r"insufficient[ _](\w{1,20}[ _]){0,2}(credit|quota|balance|funds)|out of credit|额度不足|余额不足", re.IGNORECASE
+)
 
 # A used-up allowance answers 429 like a short burst limit, but waiting a minute
 # does not help. When the provider names a wait itself, that wait counts.
@@ -139,6 +144,56 @@ _ALLOWANCE = r"(allowance|quota|free[- ](tier|usage|plan|credits?|limit)|trial)"
 _SPENT = r"(used|reached|exceeded|exhausted|ran out|depleted|no (more|remaining))"
 _USED_UP = re.compile(rf"\b{_SPENT}\b[^.]*\b{_ALLOWANCE}\b|\b{_ALLOWANCE}\b[^.]*\b{_SPENT}\b")
 _SHORT_LIMIT = re.compile(r"\b(per[- _]?(second|minute|hour)|[rt]p[sm]|concurren\w+)\b")
+
+
+#: The APIs a provider may offer, by protocol name, in the order they are tried.
+_APIS = ("chat", "responses", "messages")
+_API = r"(?:(chat)[ _/-]?completions?\b|/(responses|messages)\b|\b(responses|messages)[ _-](?:api|endpoint)\b)"
+_NEGATION = r"(?:\bnot\b|\bcannot\b|n['\u2019]t\b|\bunsupported\b)"
+# Only these words may stand between the negation, the API and the model, so that "does not
+# support images in the messages API" is not read as a statement about the whole API.
+_LINK = (
+    r"(?:[\W_]+(?:support(?:s|ed)?|be|accessible|available|offered|served|usable|used|called|compatible|work"
+    r"|currently|via|with|in|on|by|for|through|using|the|this|your|requested|selected|specified|v1)\b)*[\W_]*"
+)
+_WHOLE_API = r"(?![\W_]+(?:with|when|while|if|using|that)\b)"
+_REFUSED_API = (
+    re.compile(rf"\bmodel\b.{{0,200}}?{_NEGATION}{_LINK}{_API}{_WHOLE_API}", re.DOTALL),
+    re.compile(
+        rf"{_API}(?:[\W_]+(?:api|endpoint|operation|is|are|does|do|was)\b)*[\W_]*{_NEGATION}{_LINK}\bmodel\b", re.DOTALL
+    ),
+)
+_ONLY_API = re.compile(rf"\bmodel\b.{{0,200}}?\bonly\b{_LINK}{_API}{_WHOLE_API}", re.DOTALL)
+_NAMED_API = re.compile(_API)
+_NEVER_ABOUT_THE_API = frozenset({401, 402, 408, 429, 529})
+_LISTED_API = re.compile(r"\b(?:(chat)[ _/-]?completions?|(responses|messages))\b")
+_LIST = re.compile(r"\b(?:any|one) of\b")
+
+
+def _apis_left(message: str) -> tuple[str, ...]:
+    """The APIs a refusal leaves for its model, best guess first; empty for any other error."""
+    text = message.lower()
+    if only := _ONLY_API.search(text):
+        return tuple(filter(None, only.groups()))
+    refused = next(filter(None, (pattern.search(text) for pattern in _REFUSED_API)), None)
+    if refused is None:
+        return ()
+    name = next(filter(None, refused.groups()))
+    rest = text[refused.end() :]
+    names = _LISTED_API if _LIST.search(rest) else _NAMED_API
+    offered = {next(filter(None, found.groups())) for found in names.finditer(rest)} - {name}
+    return tuple(api for api in _APIS if (api in offered if offered else api != name))
+
+
+def other_apis(status: int | None, body: object, current: str) -> tuple[str, ...]:
+    """The APIs to try instead of ``current`` when a provider serves a model only through others.
+
+    Empty when the error says something else. The wording decides, because providers
+    send it with many statuses; ``status`` is None for an error inside a stream.
+    """
+    if status in _NEVER_ABOUT_THE_API:
+        return ()
+    return tuple(api for api in _apis_left(error_detail(body)[1]) if api != current)
 
 
 def _allowance_used_up(kind: str, text: str) -> bool:
@@ -301,9 +356,13 @@ def classify(
         return "network"
     kind, message = error_detail(body)
     text = message.lower()
+    if status not in _NEVER_ABOUT_THE_API and _apis_left(message):
+        return "invalid_request"
     # Statuses whose meaning is unambiguous win over message wording: a 429
     # "too many tokens per minute" is a rate limit, not a context overflow.
     if status in (401, 403):
+        if _NO_CREDIT.search(kind) or _NO_CREDIT.search(text):
+            return "billing"
         return "content_policy" if _CONTENT_POLICY.search(text) else "auth"
     if status == 429 and _allowance_used_up(kind, text):
         return "billing"
@@ -453,5 +512,7 @@ class RetryPolicy:
 def describe(error_class: ErrorClass, status: int | None, body: object) -> str:
     """One bounded log line: class, status and the provider's message."""
     _, message = error_detail(body)
+    if message.lstrip().startswith("<"):
+        message = ""  # An HTML error page.
     label = f"HTTP {status}" if status is not None else "no HTTP answer"
     return f"{error_class} ({label}){': ' + ' '.join(message.split())[:300] if message else ''}"

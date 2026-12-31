@@ -20,19 +20,16 @@ class DisconnectWatch:
         while not self.stop.is_set():
             try:
                 readable, _, exceptional = select.select([self.connection], [], [self.connection], 0.1)
-                if exceptional:
-                    self.cancel()
-                    return
-                if readable:
-                    if not self.connection.recv(1, socket.MSG_PEEK):
-                        self.cancel()
-                        return
-                    # Do not consume pipelined bytes; the HTTP server owns them.
-                    self.stop.wait(0.1)
+                gone = bool(exceptional) or bool(readable) and not self.connection.recv(1, socket.MSG_PEEK)
             except (OSError, ValueError):
+                gone = True
+            if gone:
                 if not self.stop.is_set():
                     self.cancel()
                 return
+            if readable:
+                # Do not consume pipelined bytes; the HTTP server owns them.
+                self.stop.wait(0.1)
 
     def __enter__(self) -> Self:
         self.thread.start()
@@ -41,5 +38,5 @@ class DisconnectWatch:
     def __exit__(
         self, exc_type: type[BaseException] | None, exc_value: BaseException | None, traceback: TracebackType | None
     ) -> None:
+        # Waiting for the thread would delay the end of every answer by its polling time.
         self.stop.set()
-        self.thread.join(timeout=1)

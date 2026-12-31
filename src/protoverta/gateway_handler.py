@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import io
 import json
 import secrets
@@ -26,6 +27,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from . import __version__
 from .adaptation import RequestAdapter
 from .admission import AdmissionDenied, AdmissionPolicyError, AdmissionStorageError, SharedAdmission
+from .api_choice import ModelApis, config_for_api, may_change_api
 from .capabilities import provider_prefix
 from .cli_notices import Answer, ClientWait, failure_answer, request_key, shows_waits, wait_answer
 from .cli_requests import scrub_unicode
@@ -33,9 +35,12 @@ from .core import ConversionError, Protocol, _decode_usage, convert_response
 from .discovery import USER_AGENT
 from .error_classes import RetryPolicy, asked_output, error_detail, prompt_too_long
 from .errors import UnsupportedFeatureError
-from .failures import FailurePhase, gateway_failure
+from .failures import PROMPT_TOO_LONG_TOKEN, FailurePhase, gateway_failure
 from .gateway_config import GatewayConfig
 from .gateway_request import PreparedRequest, prepare_request
+from .gemini import KEEPALIVE, GeminiCall, GeminiStream, error_message, gemini_answer, gemini_call, gemini_error
+from .gemini import encode_chunk as encode_gemini
+from .gemini import messages_request as gemini_request
 from .harness_controls import guard_codex_closed_resume
 from .json_wire import decode_json, encode_json
 from .lenient_stream import portable_answer
@@ -51,7 +56,7 @@ from .resources import (
     StreamLimitError,
     attach_budget,
 )
-from .retry import RetryState, open_with_policy, open_with_retry, retry_after, useful_to_client
+from .retry import ApiRefused, RetryState, open_with_policy, open_with_retry, retry_after, useful_to_client
 from .sse import SSEEvent, encode_sse
 from .stream_pipe import StreamTranscoder, StreamValidator
 from .stream_writer import StreamHeartbeatWriter
@@ -215,6 +220,26 @@ class GatewaySession:
             if config.shared_admission_db is not None
             else None
         )
+        self.model_apis = ModelApis()
+        self._routes: dict[tuple[Protocol, Protocol], GatewaySession] = {}
+
+    def using(self, client: Protocol, upstream: Protocol) -> GatewaySession:
+        """This session for requests of ``client`` that go to the ``upstream`` API."""
+        if upstream == self.config.upstream_protocol:
+            return self
+        route = self._routes.get((client, upstream))
+        if route is None:
+            route = copy.copy(self)
+            route.config = config_for_api(self.config, client, upstream)
+            route.adapter = RequestAdapter(upstream, self.config.retry_log)
+            route = self._routes.setdefault((client, upstream), route)
+        return route
+
+    def note(self, message: str) -> None:
+        if self.config.retry_log is not None:
+            # Diagnostics must never fail a request.
+            with contextlib.suppress(Exception):
+                self.config.retry_log(message)
 
     def release_admission(self, lease: str | None) -> None:
         if self.shared_admission is not None and lease is not None:
@@ -265,10 +290,20 @@ class GatewayHandler(BaseHTTPRequestHandler):
     _trace: RequestTrace
     #: The API the client speaks, which decides the shape of errors.
     _protocol: Protocol
+    #: The call of a Gemini client, which is a Messages client to everything but the wire.
+    _gemini: GeminiCall | None = None
     _request_path: str | None = None
     _context_headers: Mapping[str, str] = {}
     _response_started = False
     _body_read = False
+    #: The request body, kept while the request may still be converted for another API.
+    _body: bytes | None = None
+    #: The refusal of the model's API, and its request; the client gets it when no other API works.
+    _api_refusal: tuple[ApiRefused, PreparedRequest] | None = None
+    #: The last API that refused the key, and that refusal.
+    _api_denial: tuple[ApiRefused, PreparedRequest] | None = None
+    _apis_tried: frozenset[Protocol] = frozenset()
+    _apis_left: tuple[Protocol, ...] = ()
 
     @classmethod
     def release_storage(cls) -> None:
@@ -403,6 +438,10 @@ class GatewayHandler(BaseHTTPRequestHandler):
         self._write_answer(status, content_type, raw, headers)
 
     def _write_answer(self, status: int, content_type: str, raw: bytes, headers: Any) -> None:
+        if self._gemini is not None:
+            raw = encode_json(
+                gemini_answer(json.loads(raw)) if status < 400 else gemini_error(status, error_message(raw))
+            )
         self.send_response(status)
         self.send_header("X-Protoverta-Request-ID", self._trace.request_id)
         if self._trace.outcome == "truncated_output":
@@ -419,20 +458,44 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _in_client_terms(self, status: int, raw: bytes, headers: Any) -> Answer | None:
         """A failure of a CLI's request that will not be repeated, as that CLI shows it best."""
-        if not self.session.config.cli_notices or not self._trace.streaming or self._protocol == Protocol.CHAT:
+        config = self.session.config
+        if not config.cli_notices:
+            return None
+        if self._gemini is not None:
+            return self._in_gemini_terms(status, raw, headers)
+        copilot = config.client_profile == "copilot"
+        if not self._trace.streaming or (self._protocol == Protocol.CHAT and not copilot):
             return None
         if headers and str(headers.get("x-should-retry") or "").strip().lower() == "true":
             return None
-        return failure_answer(self._protocol.value, status, raw)
+        return failure_answer(self._protocol.value, status, raw, at_once=copilot)
+
+    @staticmethod
+    def _in_gemini_terms(status: int, raw: bytes, headers: Any) -> Answer | None:
+        """Antigravity CLI repeats a 429 and 503 on its own, and shows the message of any other status."""
+        if headers and str(headers.get("x-should-retry") or "").strip().lower() == "true":
+            return Answer(503, "application/json; charset=utf-8", raw, {})
+        answer = failure_answer(Protocol.MESSAGES.value, status, raw, at_once=True)
+        if answer is None:  # The conversation is too long, which this CLI only notices before it sends.
+            message = error_message(raw).removeprefix(PROMPT_TOO_LONG_TOKEN).strip()
+            advice = (
+                f"The conversation is too long for this model: {message} Use /compact, or start a new conversation."
+            )
+            answer = Answer(status, "application/json; charset=utf-8", encode_json({"error": {"message": advice}}), {})
+        return answer
 
     # -- Requests ------------------------------------------------------------
 
     def _begin(self, protocol: Protocol, trace: RequestTrace) -> None:
         self._protocol = protocol
+        self._gemini = None
         self._trace = trace
         self._request_path = None
         self._context_headers = {}
         self._response_started = self._body_read = False
+        self.session = type(self).session
+        self._body = self._api_refusal = self._api_denial = None
+        self._apis_tried, self._apis_left = frozenset(), ()
 
     def _correlate(self) -> None:
         self._trace.correlation(
@@ -521,13 +584,15 @@ class GatewayHandler(BaseHTTPRequestHandler):
             target: SplitResult | None = urlsplit(self.path)
         except ValueError:
             target = None
-        protocol = _PATHS.get(target.path) if target is not None else None
+        gemini = gemini_call(target) if target is not None else None
+        protocol = Protocol.MESSAGES if gemini is not None else _PATHS.get(target.path) if target is not None else None
         self._begin(
             protocol or Protocol.CHAT,
             RequestTrace(
                 protocol.value if protocol is not None else "unknown", self.session.config.upstream_protocol.value
             ),
         )
+        self._gemini = gemini
         try:
             if target is None:
                 self._error(400, "invalid request target", phase="request")
@@ -536,6 +601,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             if protocol is None:
                 self._error(404, "unsupported endpoint", phase="request")
                 return
+            if gemini is not None:
+                # Its query only selects the stream format, and may hold the key.
+                target = target._replace(query="")
             self._dispatch_post(target)
         except ConnectionError:
             self._trace.outcome = "client_disconnected"
@@ -549,7 +617,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     def _dispatch_post(self, target: SplitResult) -> None:
         token = self.headers.get("Authorization", "")
-        if not token.startswith("Bearer ") or not self._matches_token(token[7:]):
+        if self._gemini is not None:
+            authorized = self._matches_token(self.headers.get("x-goog-api-key"))
+        else:
+            authorized = token.startswith("Bearer ") and self._matches_token(token[7:])
+        if not authorized:
             self._error(401, "unauthorized", phase="request")
             return
         self._correlate()
@@ -601,22 +673,41 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def _read_payload(self, length: int) -> dict[str, Any]:
         raw = self.rfile.read(length)
         self._body_read = True
+        payload = self._decode_payload(raw)
+        if may_change_api(self.session.config, self._protocol):
+            self._body = raw
+            if (api := self.session.model_apis.get(payload.get("model"))) is not None:
+                self._use_api(api)
+        return payload
+
+    @property
+    def _tolerant(self) -> bool:
+        """Whether the client is a coding CLI, for which small mistakes are repaired instead of refused."""
+        config = self.session.config
+        return config.adapt_requests or config.client_profile != "strict"
+
+    def _decode_payload(self, raw: bytes) -> dict[str, Any]:
         try:
             payload = decode_json(raw)
         except ConversionError:
-            if self.session.config.client_profile == "strict":
+            if not self._tolerant:
                 raise
             payload = decode_json(scrub_unicode(raw))
         if not isinstance(payload, dict):
             raise ConversionError("request body must be a JSON object")
+        if self._gemini is not None:
+            config = self.session.config
+            return gemini_request(
+                payload, self._gemini, model=config.gemini_model, max_tokens=config.default_max_output_tokens
+            )
         return payload
 
     def _prepare(self, target: SplitResult, length: int) -> tuple[PreparedRequest, bytes] | None:
         """The converted request and its bytes; None once the client was answered."""
-        session = self.session
         phase: FailurePhase = "request"
         try:
             payload = self._read_payload(length)
+            session = self.session
             model = payload.get("model")
             self._trace.models(model, model, session.identity_salt)
             if target.path in _COUNT_PATHS:
@@ -716,7 +807,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 admission=session.shared_admission,
             )
         client = self._protocol.value
-        watched = config.cli_notices and self._protocol != Protocol.CHAT and shows_waits(prepared.client_request)
+        watched = (
+            config.cli_notices
+            and config.client_profile != "copilot"
+            and self._gemini is None
+            and self._protocol != Protocol.CHAT
+            and shows_waits(prepared.client_request)
+        )
         return open_with_policy(
             leases.open,
             request,
@@ -731,7 +828,57 @@ class GatewayHandler(BaseHTTPRequestHandler):
             adapted=adapted,
             client=client if watched else None,
             key=(lambda: request_key(client, prepared.client_request)) if watched else None,
+            other_api=self._body is not None and not prepared.compact,
+            unproven_api=self._body is not None and session.model_apis.is_assumed(prepared.outbound.get("model")),
         )
+
+    # -- Another API of the provider -----------------------------------------
+
+    def _use_api(self, api: Protocol) -> None:
+        self.session = type(self).session.using(self._protocol, api)
+        self._trace.upstream_protocol = api.value
+
+    def _change_api(
+        self, refusal: ApiRefused, refused: PreparedRequest, query: str
+    ) -> tuple[PreparedRequest, bytes] | None:
+        """The request converted for the next API its model may have; None when there is none."""
+        base = type(self).session
+        model, api = refused.outbound.get("model"), refused.config.upstream_protocol
+        self._apis_tried |= {api}
+        if not refusal.apis and refusal.error.code in (401, 403):
+            self._api_denial = (refusal, refused)
+        if refusal.apis:
+            self._apis_left = tuple(map(Protocol, refusal.apis))
+            self._api_refusal = self._api_refusal or (refusal, refused)
+        elif self._api_refusal is None:
+            # An earlier request assumed this API; only the configured one can name the right one.
+            self._apis_left = (base.config.upstream_protocol,)
+        for other in self._apis_left:
+            if other in self._apis_tried:
+                continue
+            self._use_api(other)
+            payload = self._decode_payload(self._body or b"")
+            try:
+                prepared = prepare_request(self.session.config, payload, self._protocol, query=query)
+                self._context_headers = prepared.check()
+                data = prepared.encode(base.route_id)
+            except (ConversionError, RecursionError):
+                continue  # This request cannot be expressed in that API.
+            base.model_apis.assume(model, other)
+            self.session.note(
+                f"changed API: the provider does not serve {model} through {api.value}; trying {other.value}"
+            )
+            return prepared, data
+        base.model_apis.forget(model)
+        return None
+
+    def _reported_refusal(self, last: ApiRefused, refused: PreparedRequest) -> tuple[ApiRefused, PreparedRequest]:
+        """The refusal that tells the user most when the model has no usable API."""
+        denial = self._api_denial
+        # The provider named the only API of the model, so a refused key there is the real problem.
+        if denial is not None and self._apis_left == (denial[1].config.upstream_protocol,):
+            return denial
+        return self._api_refusal or (last, refused)
 
     def _exchange(self, query: str, prepared: PreparedRequest, data: bytes) -> None:
         """Send the prepared request upstream and relay the response or failure."""
@@ -739,9 +886,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
         attach_budget(request, self._budget)
         leases = _TokenLeases(self.session, prepared)
         lease = None
+        changed: tuple[PreparedRequest, bytes] | None = None
         with DisconnectWatch(self.connection, self._budget.cancel):
             try:
                 response, lease = self._open(request, prepared, data, leases)
+                self._body = None  # Accepted: no other API is needed.
+                self.session.model_apis.accepted(prepared.outbound.get("model"), prepared.config.upstream_protocol)
                 with response:
                     self._budget.remaining()
                     if prepared.streaming:
@@ -768,6 +918,12 @@ class GatewayHandler(BaseHTTPRequestHandler):
                     headers=_DO_NOT_RETRY,
                     outcome="admission_unavailable",
                 )
+            except ApiRefused as exc:
+                changed = self._change_api(exc, prepared, query)
+                if changed is None:
+                    refusal, refused = self._reported_refusal(exc, prepared)
+                    self.session.note(f"not retried: {refusal}")
+                    self._upstream_refused(refusal.error, refused)
             except HTTPError as exc:
                 self._upstream_refused(exc, prepared)
             except (URLError, TimeoutError, OSError, HTTPException) as exc:
@@ -796,6 +952,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             finally:
                 leases.settle(self._trace)
                 self.session.release_admission(lease)
+        if changed is not None:
+            self._exchange(query, *changed)
 
     def _hand_back(self, wait: ClientWait) -> None:
         """Let the client show the wait; it sends the request again."""
@@ -820,7 +978,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
     def _answer(self, response: Any, prepared: PreparedRequest) -> None:
         """Relay a complete JSON answer."""
         config, upstream = self.session.config, self.session.config.upstream_protocol
-        result = decode_json(self._read_all(response, "upstream response is too large"))
+        raw = self._read_all(response, "upstream response is too large")
+        try:
+            result = decode_json(raw)
+        except ConversionError:
+            if not self._tolerant:
+                raise
+            result = decode_json(scrub_unicode(raw))
         if not isinstance(result, dict):
             raise ConversionError("upstream returned a non-object JSON response")
         # Diagnostics must never reject a native response.
@@ -922,7 +1086,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             return StreamValidator(
                 self._protocol,
                 event_guard=_guard_resume_event if guarded else None,
-                whole_answers=config.adapt_requests or config.client_profile != "strict",
+                tolerant=self._tolerant,
                 max_stream_bytes=config.max_stream_bytes,
                 max_stream_items=config.max_stream_items,
                 max_tool_argument_bytes=config.max_tool_argument_bytes,
@@ -957,12 +1121,17 @@ class GatewayHandler(BaseHTTPRequestHandler):
             if self._protocol == Protocol.MESSAGES
             else b": protoverta keepalive\n\n"
         )
+        rewritten = GeminiStream() if self._gemini is not None else None
+        if rewritten is not None:
+            keepalive = KEEPALIVE
         writer = StreamHeartbeatWriter(self._send_bytes, budget, keepalive, interval=STREAM_HEARTBEAT_INTERVAL)
         headers = getattr(response, "headers", None)
 
         def write(raw: bytes) -> None:
             if not self._response_started:
                 self._send_stream_headers(headers)
+            if rewritten is not None:
+                raw = rewritten.feed(raw)
             if raw:
                 writer.write(raw)
                 self._trace.mark_first_payload()
@@ -971,8 +1140,18 @@ class GatewayHandler(BaseHTTPRequestHandler):
         # HTTP 200 is sent only once there is content. A first block that is not supported can then
         # still be answered with an HTTP error.
         initial = bytearray()
+        lost: Exception | None = None
         try:
-            while chunk := budget.read(response, 4096 if hasattr(response, "read1") else 1, streaming=True):
+            # A CLI's answer is over with its last event, even if the connection stays open.
+            while not (self._tolerant and pipeline.decoder.ended):
+                try:
+                    chunk = budget.read(response, 4096 if hasattr(response, "read1") else 1, streaming=True)
+                except (OSError, HTTPException) as exc:
+                    if isinstance(exc, ClientDisconnected) or not self._tolerant:
+                        raise
+                    lost, chunk = exc, b""
+                if not chunk:
+                    break
                 previous_progress = pipeline.limits.progress
                 initial += pipeline.feed(chunk)
                 if pipeline.limits.progress > previous_progress:
@@ -987,7 +1166,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
                 write(bytes(initial))
                 initial.clear()
             writer.close()  # No keepalive may follow the last event.
-            write(bytes(initial) + pipeline.finish())
+            try:
+                rest = pipeline.finish()
+            except StreamError:
+                if lost is not None:  # The reason why the answer is not whole.
+                    raise lost from None
+                raise
+            write(bytes(initial) + rest)
             self._trace_stream(pipeline.decoder)
         except (StreamError, UnicodeError, OSError, HTTPException) as exc:
             writer.close()
@@ -1064,7 +1249,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
             feature = "tool_policy"
             message = str(exc)
         else:
-            explain = config.client_profile != "strict" and type(exc) in (StreamError, EmptyAnswerError)
+            explain = self._tolerant and type(exc) in (StreamError, EmptyAnswerError)
             message = f"upstream stream error: {(str(exc) if explain else '') or type(exc).__name__}"
         code, outcome = _classify_stream_failure(exc, feature)
         if violation:
@@ -1090,6 +1275,11 @@ class GatewayHandler(BaseHTTPRequestHandler):
         try:
             if not self._response_started:
                 self._json(failure.status, failure.payload(self._protocol), self._retry_advice(exc, status))
+                return
+            if self._gemini is not None:
+                # A 503 makes Antigravity CLI ask again; without an error it would keep the half answer.
+                status = failure.status if self._is_pointless(exc, status) else 503
+                writer.write(encode_gemini(gemini_error(status, failure.message)), final_error=True)
                 return
             sequence = (
                 pipeline.encoder.sequence if isinstance(pipeline, StreamTranscoder) else pipeline.decoder.sequence + 1
@@ -1117,7 +1307,13 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if isinstance(exc, EmptyAnswerError):
             # Asking again may help, and a second empty answer is accepted.
             return {"x-should-retry": "true"}
-        pointless = isinstance(
+        # With a retry policy the gateway has already retried.
+        return _DO_NOT_RETRY if self._is_pointless(exc, status) or self.session.retry_policy is not None else None
+
+    @staticmethod
+    def _is_pointless(exc: Exception, status: int) -> bool:
+        """Whether the same request would fail in the same way."""
+        return isinstance(
             exc,
             ToolPolicyViolation
             | UnsupportedReasoningError
@@ -1125,5 +1321,3 @@ class GatewayHandler(BaseHTTPRequestHandler):
             | StreamLimitError
             | DeadlineExceeded,
         ) or (isinstance(exc, UpstreamReportedError) and 400 <= status < 500 and status not in (408, 409, 429))
-        # With a retry policy the gateway has already retried.
-        return _DO_NOT_RETRY if pointless or self.session.retry_policy is not None else None

@@ -165,10 +165,10 @@ def _decode_usage(usage: dict[str, Any], source: Protocol) -> Usage:
     if source == Protocol.MESSAGES and inputs is not None:
         inputs += (read or 0) + (creation or 0)
     # Providers disagree on whether totals include these subtotals (xAI counts
-    # reasoning separately). A contradictory subtotal is unknown, not zero.
-    if inputs is not None and (read or 0) + (creation or 0) > inputs:
+    # reasoning separately). A contradictory subtotal, or one without its total, is unknown, not zero.
+    if inputs is None or (read or 0) + (creation or 0) > inputs:
         read = creation = None
-    if outputs is not None and (reasoning or 0) > outputs:
+    if outputs is None or (reasoning or 0) > outputs:
         reasoning = None
     return {
         "input_tokens": inputs,
@@ -206,8 +206,9 @@ def _encode_usage(value: Any, target: Protocol) -> dict[str, Any]:
             usage["completion_tokens_details"] = {"reasoning_tokens": reasoning}
         return usage
     input_details = {}
-    if cached is not None:
-        input_details["cached_tokens"] = cached
+    if cached is not None or creation is not None:
+        # The object is optional, but cached_tokens inside it is not: Codex rejects the response without it.
+        input_details["cached_tokens"] = cached or 0
     if creation is not None:
         input_details["cache_write_tokens"] = creation
     usage = {"input_tokens": inputs, "output_tokens": outputs, "total_tokens": inputs + outputs}

@@ -182,3 +182,96 @@ def test_public_reasoning_doctor_still_rejects_opaque_reasoning():
     report = check_route(config, "m", "responses", cases=("text",), upstream_open=upstream)
     assert report[0]["passed"] is False
     assert evidence_report(config, "m", "responses", report, verified_with="fixture")["routes"] == []
+
+
+@pytest.mark.parametrize("source, profile", [("chat", "copilot"), ("messages", "claude"), ("responses", "codex")])
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_model_that_reasons_first_passes_for_a_cli(source, profile, streaming):
+    config = GatewayConfig(source, "https://example.invalid/v1", "fixture", "local", client_profile=profile)
+
+    def upstream(request, timeout):
+        nonce = re.search(r"nonce_[a-f0-9]+", request.data.decode()).group()
+        return io.BytesIO(_reasoned_stream(source, nonce) if streaming else _reasoned_answer(source, nonce))
+
+    report = check_route(config, "m", source, cases=("streaming" if streaming else "text",), upstream_open=upstream)
+    assert report[0]["outcome"] == "passed"
+
+
+def _reasoned_answer(protocol, text):
+    if protocol == "chat":
+        message = {"role": "assistant", "content": text, "reasoning_content": "thinking"}
+        body = {"model": "m", "choices": [{"message": message, "finish_reason": "stop"}]}
+    elif protocol == "messages":
+        thinking = {"type": "thinking", "thinking": "thinking", "signature": "signed"}
+        body = {
+            "type": "message",
+            "role": "assistant",
+            "model": "m",
+            "content": [thinking, {"type": "text", "text": text}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+    else:
+        body = {"model": "m", "status": "completed", "output": _reasoned_items(text)}
+    return json.dumps(body).encode()
+
+
+def _reasoned_items(text):
+    message = {
+        "id": "msg_fixture",
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{"type": "output_text", "text": text, "annotations": []}],
+    }
+    return [{"id": "rs_fixture", "type": "reasoning", "summary": [], "encrypted_content": "opaque"}, message]
+
+
+def _reasoned_stream(protocol, text):
+    if protocol == "chat":
+        events = [
+            {"model": "m", "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning": "thinking"}}]},
+            {"model": "m", "choices": [{"index": 0, "delta": {"content": text}}]},
+            {"model": "m", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        ]
+        return b"".join(encode_sse("message", json.dumps(body)) for body in events) + encode_sse("message", "[DONE]")
+    if protocol == "messages":
+        start = {"type": "message", "role": "assistant", "model": "m", "content": []}
+        start |= {"id": "msg_fixture", "stop_reason": None, "usage": {"input_tokens": 1, "output_tokens": 0}}
+        bodies = [
+            {"type": "message_start", "message": start},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "thinking"}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": text}},
+            {"type": "content_block_stop", "index": 1},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 1}},
+            {"type": "message_stop"},
+        ]
+        return b"".join(encode_sse(body["type"], json.dumps(body)) for body in bodies)
+    reasoning, message = _reasoned_items(text)
+    part = {"type": "output_text", "text": "", "annotations": []}
+    place = {"item_id": "msg_fixture", "output_index": 1, "content_index": 0}
+    response = {"id": "resp_fixture", "object": "response", "model": "m", "status": "in_progress", "output": []}
+    done = response | {"status": "completed", "output": [reasoning, message]}
+    done["usage"] = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+    bodies = [
+        {"type": "response.created", "response": response},
+        {"type": "response.output_item.added", "output_index": 0, "item": reasoning},
+        {"type": "response.output_item.done", "output_index": 0, "item": reasoning},
+        {
+            "type": "response.output_item.added",
+            "output_index": 1,
+            "item": message | {"status": "in_progress", "content": []},
+        },
+        {"type": "response.content_part.added", **place, "part": part},
+        {"type": "response.output_text.delta", **place, "delta": text},
+        {"type": "response.output_text.done", **place, "text": text},
+        {"type": "response.content_part.done", **place, "part": part | {"text": text}},
+        {"type": "response.output_item.done", "output_index": 1, "item": message},
+        {"type": "response.completed", "response": done},
+    ]
+    return b"".join(
+        encode_sse(body["type"], json.dumps(body | {"sequence_number": number})) for number, body in enumerate(bodies)
+    )

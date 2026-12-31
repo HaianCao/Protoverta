@@ -107,6 +107,19 @@ def test_messages_deferred_reports_zero_without_provider_usage_and_bounds_queue(
         pipe.feed(wire)
 
 
+def test_messages_start_announces_no_usage_that_came_early():
+    usage = {"prompt_tokens": 120, "completion_tokens": 1, "prompt_tokens_details": {"cached_tokens": 100}}
+    chunks = [
+        {"id": "c", "model": "m", "choices": [{"index": 0, "delta": delta, "finish_reason": reason}], "usage": usage}
+        for delta, reason in (({"content": "ok"}, None), ({}, "stop"))
+    ]
+    pipe = StreamTranscoder("chat", "messages", messages_usage_policy="deferred")
+    raw = b"".join(b"data: " + json.dumps(body).encode() + b"\n\n" for body in chunks) + b"data: [DONE]\n\n"
+    events = [json.loads(event.data) for event in SSEParser().feed(pipe.feed(raw) + pipe.finish())]
+    assert events[0]["message"]["usage"] == {"input_tokens": 0, "output_tokens": 0}
+    assert events[-2]["usage"] == {"input_tokens": 20, "output_tokens": 1, "cache_read_input_tokens": 100}
+
+
 def test_messages_cache_usage_is_totalled_for_json_and_streaming():
     body = {
         "model": "m",

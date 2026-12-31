@@ -9,7 +9,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .admission import SharedAdmission
-from .capabilities import CapabilityRegistry
+from .capabilities import CLIENT_PROFILES, CapabilityRegistry
 from .context import TokenCount
 from .core import Protocol
 from .error_classes import RetryPolicy
@@ -79,7 +79,9 @@ class GatewayConfig:
     retry_log: Callable[[str], None] | None = field(default=None, repr=False, compare=False)
     # Resend a refused request without its optional parts (see ``adaptation``).
     adapt_requests: bool = False
-    # Let Claude Code and Codex show waits and final failures (see ``cli_notices``).
+    # The model of every request of a Gemini API client; those also name Google's own models.
+    gemini_model: str | None = None
+    # Let the CLIs show waits and final failures (see ``cli_notices``).
     cli_notices: bool = False
 
     def __post_init__(self) -> None:
@@ -181,7 +183,7 @@ class GatewayConfig:
         if self.reasoning_output not in ("reject", "omit"):
             raise ValueError("reasoning_output must be reject or omit")
         if self.tool_names is None:
-            object.__setattr__(self, "tool_names", "alias" if self.client_profile in {"codex", "claude"} else "reject")
+            object.__setattr__(self, "tool_names", "reject" if self.client_profile == "strict" else "alias")
         if self.tool_names not in {"reject", "alias"}:
             raise ValueError("tool_names must be reject or alias")
 
@@ -256,8 +258,8 @@ class GatewayConfig:
 
     def _check_client_policies(self) -> None:
         """Client profile, usage, reasoning and request-shape policies."""
-        if self.client_profile not in {"strict", "codex", "claude"}:
-            raise ValueError("client_profile must be strict, codex or claude")
+        if self.client_profile not in CLIENT_PROFILES:
+            raise ValueError("client_profile must be strict, codex, claude or copilot")
         if self.messages_usage_policy not in {"strict", "deferred"}:
             raise ValueError("messages_usage_policy must be strict or deferred")
         if self.upstream_reasoning not in ("provider_default", "disabled", "openrouter_disabled"):
@@ -271,6 +273,8 @@ class GatewayConfig:
             raise ValueError("messages_system_models must be a tuple of exact model IDs")
         if self.messages_system_models and self.upstream_protocol != Protocol.MESSAGES:
             raise ValueError("messages_system_models requires a Messages upstream")
+        if self.gemini_model is not None and (not isinstance(self.gemini_model, str) or not self.gemini_model.strip()):
+            raise ValueError("gemini_model must be a model ID")
         if self.default_max_output_tokens is not None and (
             isinstance(self.default_max_output_tokens, bool)
             or not isinstance(self.default_max_output_tokens, int)

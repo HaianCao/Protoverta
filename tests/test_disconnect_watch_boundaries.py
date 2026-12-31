@@ -52,6 +52,29 @@ def test_pipelined_bytes_are_not_consumed_and_normal_exit_does_not_cancel(monkey
             assert observed.wait(2)
             # A readable live socket contains future HTTP bytes, not EOF.
             assert one.recv(1, socket.MSG_PEEK) == b"N"
+        watch.thread.join(timeout=2)
         assert not watch.thread.is_alive()
         assert one.recv(64) == b"NEXT REQUEST"
+        cancel.assert_not_called()
+
+
+def test_the_end_of_an_answer_does_not_wait_and_a_later_close_is_ignored(monkeypatch):
+    """The thread may still be looking at the connection when the request is over."""
+    looking, release = threading.Event(), threading.Event()
+
+    def slow_select(*_):
+        looking.set()
+        release.wait(5)
+        raise OSError("the server closed the connection")
+
+    monkeypatch.setattr("protoverta.lifetime.select.select", slow_select)
+    cancel = Mock()
+    one, other = socket.socketpair()
+    with one, other:
+        with DisconnectWatch(one, cancel) as watch:
+            assert looking.wait(2)
+        assert watch.thread.is_alive()
+        release.set()
+        watch.thread.join(timeout=2)
+        assert not watch.thread.is_alive()
         cancel.assert_not_called()

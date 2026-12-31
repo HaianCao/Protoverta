@@ -342,6 +342,6 @@ class StreamLimits:
 
     def _arguments(self, value: Any) -> None:
         if isinstance(value, str):
-            self.argument_bytes += len(value.encode("utf-8"))
+            self.argument_bytes += len(value.encode("utf-8", "surrogatepass"))
             if self.argument_bytes > self.max_argument_bytes:
                 raise StreamLimitError("upstream tool arguments exceed byte limit")

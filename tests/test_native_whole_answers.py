@@ -46,7 +46,7 @@ ANSWERS = {
 
 
 def stream(protocol, raw, size=7, whole_answers=True):
-    pipe = StreamValidator(protocol, whole_answers=whole_answers)
+    pipe = StreamValidator(protocol, tolerant=whole_answers)
     wire = b"".join(pipe.feed(raw[at : at + size]) for at in range(0, len(raw), size)) + pipe.finish()
     return SSEParser().feed(wire)
 

@@ -5,6 +5,68 @@ as a GitHub release with a wheel, an sdist and `SHA256SUMS`. Versions before
 0.3.0 were previews (`0.3.0aN`). The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.0] - 2026-12-31
+
+GitHub Copilot CLI and Google Antigravity CLI can use any provider, and incomplete answers of
+providers are completed instead of failing or losing a part.
+
+### Added
+- With `adapt_requests`, a model that the provider serves only through another of its
+  APIs works without a change of settings: the gateway converts the request for that API
+  and remembers it for the model.
+- Client profile `copilot` for GitHub Copilot CLI, which speaks all three protocols. With
+  `cli_notices`, waits stay inside the gateway and a final failure is shown once, in plain words.
+- Clients of the Gemini API, such as Google Antigravity CLI, can use any provider: the gateway
+  answers `generateContent` and `streamGenerateContent`. `gemini_model` sets the model of
+  every request.
+
+### Fixed
+- The route checks behind the launchers' `doctor` command no longer fail every model that
+  reasons before it answers.
+- A Responses stream whose reasoning items have no status, as with OpenAI, can be translated
+  for a client that is not shown the reasoning.
+- An emoji that a provider cut in half between two events no longer fails the whole answer;
+  the halves are joined. Half an emoji in the history of a CLI no longer blocks the
+  conversation when the provider has the same API as the CLI.
+- An answer ends about 0.1 seconds sooner: the gateway no longer waits for a helper thread
+  before it closes the connection.
+- With `adapt_requests`, a broken stream in the client's own API is explained instead of
+  reported as `StreamError`.
+- A conversation goes on after switching to a provider that refuses the call IDs, blank
+  text or system messages in its history: they are replaced or left out once refused.
+- A refusal that says the model is not offered through the API in use is reported at
+  once instead of after two retries.
+- Codex and Claude Code accept answers in their own API from providers that leave out
+  parts of it: the ID, status or token total of the final response, usage details, event
+  names, sequence numbers, or the end of an item. Codex used to ask up to nine times for
+  an answer it already had. `protoverta.native_answer.AnswerCompleter` adds the parts.
+  Blocks and items without a usable number, content placed in the start of a block, and a
+  missing last event are repaired as well.
+- A finished answer counts as finished when the connection then breaks or stays open, and
+  answers that a proxy compressed unasked are read.
+- `input_tokens` is never negative when a provider reports cached tokens without a total.
+- Codex no longer rejects a finished answer when the provider reports cache writes but no
+  cache reads: `input_tokens_details` always has `cached_tokens`.
+- An account without credit is reported as that, also when the provider answers 401 or 403.
+  It used to be reported as a refused key.
+- A Codex conversation goes on after switching to a stricter Responses provider, also when its history
+  holds freeform, shell or tool search calls, or a call whose input the model wrote as broken JSON.
+- A conversation goes on when the provider says that earlier reasoning or items belong to another
+  provider or account: after one repeated request they are left out.
+- A provider that answers 415 to a picture gets the request without it. A lowered output limit also lowers
+  the thinking budget, and a request that is nested very deeply no longer fails the adaptation.
+- A Codex conversation with a goal goes on when the provider refuses the goal in its history: it
+  is sent as text instead.
+- A model that calls a tool that does not exist is told the real names on every route, also when the
+  provider has the same API as the CLI and in the launchers' Direct mode.
+- A tool call or text that only the final event of a Responses stream holds is no longer lost, and no
+  call runs twice. A Chat Completions stream that repeats the whole message in its last chunk no longer
+  shows the text twice.
+- A Chat Completions call to a tool without parameters gets the empty input that some providers leave out.
+- An answer that reached the output limit in the middle of a tool call keeps its text.
+- Parallel Chat Completions calls stay apart when the server sends neither their number nor their ID.
+- A whole JSON answer in the client's own API is completed like a stream: missing IDs, and input sent as an object.
+
 ## [0.5.0] - 2026-12-26
 
 Long conversations keep working on providers that support only part of an API, and the
@@ -215,6 +277,7 @@ fixed in 0.3.0a10); the tag was removed.
 Earlier previews (0.3.0a5 and 0.3.0a6) are described in their
 [GitHub releases](https://github.com/HaianCao/Protoverta/releases).
 
+[0.6.0]: https://github.com/HaianCao/Protoverta/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/HaianCao/Protoverta/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/HaianCao/Protoverta/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/HaianCao/Protoverta/compare/v0.3.0a11...v0.3.0

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "protoverta"
-version = "0.5.0"
+version = "0.6.0"
 description = "A strict, provider-neutral adapter for Chat Completions, Messages, and Responses"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -62,7 +62,6 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-q"
 
-# An explicit first tranche, not a claim that every codec is strictly typed.
 [tool.mypy]
 python_version = "3.11"
 mypy_path = "$MYPY_CONFIG_FILE_DIR/src"

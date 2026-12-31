@@ -37,15 +37,26 @@ import json
 import re
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from typing import Any
 from urllib.request import Request
 
-from .cli_requests import claude_blocks, note_block
+from .cli_requests import claude_blocks, note_block, portable_codex_item
 from .core import Protocol
-from .error_classes import LIMIT_FIELDS, SMALLEST_OUTPUT, asked_output, classify, error_detail, output_room
+from .error_classes import (
+    LIMIT_FIELDS,
+    SMALLEST_OUTPUT,
+    asked_output,
+    classify,
+    error_detail,
+    other_apis,
+    output_room,
+)
 from .json_shapes import as_json, dicts, text_or_empty
+from .profiles import codex_note
 from .tool_order import order_tool_results
+from .unknown_tools import name_tools_in_request
 
 Body = dict[str, Any]
 
@@ -58,9 +69,14 @@ _BUSY = re.compile(r"overload|capacity|busy|too many|rate.?limit|high (?:demand|
 _FAILURES = frozenset({"server", "overloaded", "unknown"})
 _FAILURES_WITH_FILES = 2
 _FILES_REST_SECONDS = 600.0
+#: The smallest ``budget_tokens`` the Messages API takes.
+_SMALLEST_THINKING = 1024
 _RESULT_FIELD = {Protocol.CHAT: b'"tool_call_id"', Protocol.MESSAGES: b'"tool_use_id"', Protocol.RESPONSES: b'_output"'}
 _JSON_ONLY = "Answer with JSON only, following this JSON schema:\n"
-_NO_PICTURE = "[A picture or file was left out: this model or provider does not accept it]"
+_NO_PICTURE = (
+    "[A picture or file was left out: this model or provider cannot read it. "
+    "Opening it again will not help; tell the user if the task needs it.]"
+)
 
 
 def _drop(body: Body, *names: str) -> None:
@@ -147,6 +163,10 @@ def _simple_schema(schema: Any, definitions: _Definitions) -> Body:
     kinds = result.get("type")
     if isinstance(kinds, list):
         result["type"] = next((kind for kind in kinds if kind != "null"), "string")
+        if isinstance(result.get("enum"), list):  # Without the null type, null is no choice either.
+            result["enum"] = [choice for choice in result["enum"] if choice is not None]
+            if not result["enum"]:
+                del result["enum"]
     if "const" in schema:
         result["enum"] = [schema["const"]]
     if isinstance(schema.get("properties"), dict):
@@ -292,6 +312,8 @@ def _messages_cache(body: Body) -> None:
 def _known_blocks(blocks: list[Any]) -> list[Any]:
     result: list[Any] = []
     for block in blocks:
+        if isinstance(block, dict) and _kind(block) == "text" and not text_or_empty(block.get("text")).strip():
+            continue  # Some models write blank text before a call, which strict servers refuse.
         if isinstance(block, dict) and _kind(block) not in _KNOWN_BLOCKS:
             result += claude_blocks([block])
             continue
@@ -305,8 +327,13 @@ def _known_blocks(blocks: list[Any]) -> list[Any]:
 
 def _messages_unusual_content(body: Body) -> None:
     for message in _messages(body):
-        if isinstance(message.get("content"), list) and message["content"]:
-            message["content"] = _known_blocks(message["content"]) or [note_block("[Content not available here]")]
+        if message.get("role") == "system":  # Only some models take one inside the conversation.
+            message["role"] = "user"
+        content = message.get("content")
+        if isinstance(content, str) and not content.strip():
+            content = [note_block(content)]
+        if isinstance(content, list) and content:
+            message["content"] = _known_blocks(content) or [note_block("[Content not available here]")]
 
 
 def _messages_format(body: Body) -> None:
@@ -387,7 +414,8 @@ def _responses_extras(body: Body) -> None:
 def _responses_items(body: Body) -> None:
     if not isinstance(body.get("input"), list):
         return
-    body["input"] = [i for i in body["input"] if not (isinstance(i, dict) and _kind(i) in _PROVIDER_ITEMS)]
+    items = [i for i in body["input"] if not (isinstance(i, dict) and _kind(i) in _PROVIDER_ITEMS)]
+    body["input"] = [(codex_note(i) or i) if isinstance(i, dict) else i for i in items]
     for item in dicts(body["input"]):
         fields = _ITEM_FIELDS.get(_kind(item, "message"))
         if fields is not None:
@@ -396,10 +424,19 @@ def _responses_items(body: Body) -> None:
             _drop(block, "annotations", "logprobs")
 
 
-def _responses_reasoning(body: Body) -> None:
-    _drop(body, "reasoning", "include")
+def _responses_plain_items(body: Body) -> None:
+    if isinstance(body.get("input"), list):
+        body["input"] = [portable_codex_item(item) if isinstance(item, dict) else item for item in body["input"]]
+
+
+def _responses_earlier_reasoning(body: Body) -> None:
     if isinstance(body.get("input"), list):
         body["input"] = [i for i in body["input"] if not (isinstance(i, dict) and i.get("type") == "reasoning")]
+
+
+def _responses_reasoning(body: Body) -> None:
+    _drop(body, "reasoning", "include")
+    _responses_earlier_reasoning(body)
 
 
 def _responses_format(body: Body) -> None:
@@ -456,12 +493,73 @@ def _leave_out_files(body: Body, protocol: Protocol, kept: frozenset[str]) -> No
             block.update({"type": kind, "text": _NO_PICTURE})
 
 
+# -- Call IDs ----------------------------------------------------------------
+
+#: The IDs that strict servers of each API accept; some Chat servers want exactly nine characters.
+_CALL_ID = {
+    Protocol.CHAT: re.compile(r"[A-Za-z0-9]{9}"),
+    Protocol.MESSAGES: re.compile(r"[A-Za-z0-9_-]{1,64}"),
+    Protocol.RESPONSES: re.compile(r"[A-Za-z0-9_-]{1,64}"),
+}
+
+
+def _call_id_fields(body: Body, protocol: Protocol) -> Iterator[tuple[Body, str, bool]]:
+    """Each place with a call ID, in order, and whether it is the call itself."""
+    if protocol == Protocol.RESPONSES:
+        for item in dicts(body.get("input")):
+            if "call_id" in item:
+                yield item, "call_id", not _kind(item).endswith("_output")
+        return
+    for message in _messages(body):
+        if protocol == Protocol.CHAT:
+            for call in dicts(message.get("tool_calls")):
+                yield call, "id", True
+            if message.get("role") == "tool":
+                yield message, "tool_call_id", False
+            continue
+        for block in _blocks(message):
+            if _kind(block) == "tool_use":
+                yield block, "id", True
+            elif _kind(block) == "tool_result":
+                yield block, "tool_use_id", False
+
+
+def _plain_call_ids(body: Body, protocol: Protocol) -> None:
+    """Replace unusual or repeated call IDs; a history from another provider may hold them.
+
+    The same history always gets the same IDs, so prompt caches stay valid.
+    """
+    accepted = _CALL_ID[protocol]
+    used: set[str] = set()
+    waiting: dict[str, deque[str]] = {}
+    for holder, field, is_call in _call_id_fields(body, protocol):
+        original = holder.get(field)
+        if not isinstance(original, str):
+            continue
+        if is_call:
+            call_id, count = original, 0
+            while call_id in used or not accepted.fullmatch(call_id):
+                call_id = hashlib.sha256(f"{count} {original}".encode("utf-8", "replace")).hexdigest()[:9]
+                count += 1
+            used.add(call_id)
+            waiting.setdefault(original, deque()).append(call_id)
+            holder[field] = call_id
+        elif waiting.get(original):
+            holder[field] = waiting[original].popleft()
+
+
 Step = tuple[str, Callable[[Body], None]]
 
+_IDS = "call IDs of another provider"
+_HISTORY_FIELDS = "extra fields in the history"
+_EARLIER_REASONING = "earlier reasoning"
+#: What only the provider that wrote it can read.
+_OWNED = frozenset({_HISTORY_FIELDS, _EARLIER_REASONING})
 #: Per protocol: what can be left out, in the order it is put back afterwards.
 _STEPS: dict[Protocol, tuple[Step, ...]] = {
     Protocol.CHAT: (
         ("extra settings", lambda body: _keep(body, _CHAT)),
+        (_IDS, lambda body: _plain_call_ids(body, Protocol.CHAT)),
         ("usage in streams", lambda body: _drop(body, "stream_options")),
         ("the name of the token limit", _chat_token_limit),
         ("tool options", _tool_options),
@@ -474,6 +572,7 @@ _STEPS: dict[Protocol, tuple[Step, ...]] = {
     Protocol.MESSAGES: (
         ("beta features", _messages_beta),
         ("cache hints", _messages_cache),
+        (_IDS, lambda body: _plain_call_ids(body, Protocol.MESSAGES)),
         ("tool options", _tool_options),
         ("special content blocks", _messages_unusual_content),
         ("reasoning settings", _messages_reasoning),
@@ -484,7 +583,10 @@ _STEPS: dict[Protocol, tuple[Step, ...]] = {
     ),
     Protocol.RESPONSES: (
         ("extra settings", _responses_extras),
-        ("extra fields in the history", _responses_items),
+        (_HISTORY_FIELDS, _responses_items),
+        (_EARLIER_REASONING, _responses_earlier_reasoning),
+        ("special or broken tool calls in the history", _responses_plain_items),
+        (_IDS, lambda body: _plain_call_ids(body, Protocol.RESPONSES)),
         ("tool options", _tool_options),
         ("reasoning settings", _responses_reasoning),
         ("sampling settings", _sampling),
@@ -524,6 +626,17 @@ def _token_limit(message: str, body: Body) -> int | None:
         return None
     numbers = [int(value.replace(",", "")) for value in re.findall(r"\d[\d,]*\d", message)]
     return max((number for number in numbers if 256 <= number < asked), default=None)
+
+
+def _fit_thinking(body: Body, limit: int) -> None:
+    """Keep the thinking budget of a Messages request below its output limit, as the API requires."""
+    thinking = body.get("thinking")
+    budget = thinking.get("budget_tokens") if isinstance(thinking, dict) else None
+    if isinstance(budget, int) and budget >= limit:
+        if limit // 2 < _SMALLEST_THINKING:
+            _drop(body, "thinking")
+        else:
+            body["thinking"] = {**body["thinking"], "budget_tokens": limit // 2}
 
 
 class _Learned:
@@ -582,14 +695,18 @@ class AdaptedRequest:
         #: The output limit that fits beside this conversation.
         self._room: int | None = None
         self._reason = ""
+        #: How often the provider said that a part of the history is not its own.
+        self._mismatches = 0
         #: Failures while the request had pictures, and the pictures now left out to see if they are why.
         self._failures = 0
         self._resting: set[str] = set()
         self._kept_before: frozenset[str] = frozenset()
         self._left_out_before: set[str] = set()
-        if raw.count(_RESULT_FIELD[adapter.protocol]) > 1:
+        if _RESULT_FIELD[adapter.protocol] in raw:
             body = self._decode()
-            if body is not None and order_tool_results(body, adapter.protocol):
+            if body is not None and (
+                order_tool_results(body, adapter.protocol) | name_tools_in_request(body, adapter.protocol)
+            ):
                 self.data = self._raw = json.dumps(body, ensure_ascii=False).encode("utf-8", "replace")
         if any(adapter.models.values()):
             self._apply_what_is_known()
@@ -667,7 +784,10 @@ class AdaptedRequest:
         body = self._decode()
         if body is None:
             return False
-        reduced, changed = _reduce(body, self._steps(), left_out)
+        try:
+            reduced, changed = _reduce(body, self._steps(), left_out)
+        except RecursionError:
+            return False  # Nested too deeply to be copied.
         with self.adapter.lock:
             limits = [limit for limit in (self._learned().token_limit, self._room) if limit is not None]
             if self._learned().no_store:
@@ -675,6 +795,7 @@ class AdaptedRequest:
         for name in LIMIT_FIELDS:
             if limits and isinstance(reduced.get(name), int):
                 reduced[name] = min(reduced[name], *limits)
+                _fit_thinking(reduced, reduced[name])
         beta = self.adapter.protocol != Protocol.MESSAGES or "beta features" not in left_out
         if reduced == (self._sent or body) and beta == self.beta:
             return False
@@ -710,7 +831,9 @@ class AdaptedRequest:
         failed = (status is None or status >= 500) and classify(status, error) in _FAILURES
         if failed and self._fails_on_files(detail.lower()):
             return True
-        if status in (400, 422):
+        if classify(status, error) == "backend_mismatch":
+            return self._without_owned_parts()
+        if status in (400, 415, 422):
             pass
         elif status == 404:
             if "support" not in message:
@@ -719,6 +842,8 @@ class AdaptedRequest:
             return False
         error_class = classify(status, error)
         if self._decode() is None or error_class in _NOT_ABOUT_THE_REQUEST:
+            return False
+        if other_apis(status, error, self.adapter.protocol.value):
             return False
         if error_class == "model_not_found" and "support" not in message:
             return False
@@ -731,6 +856,13 @@ class AdaptedRequest:
             return self._build(self._left_out)
         self._reason = self._reason or " ".join(detail.split())[:160]
         return self._without_the_trial() or self._without_more()
+
+    def _without_owned_parts(self) -> bool:
+        """Leave out what another provider wrote, unless a repeated request may reach the right server."""
+        self._mismatches += 1
+        if self._trial in _OWNED:
+            return self._without_the_trial()
+        return self._mismatches > 1 and self._build(self._left_out | _OWNED)
 
     def _fails_on_files(self, detail: str) -> bool:
         """Whether to send again without the pictures the provider may be failing on.
@@ -812,6 +944,10 @@ class AdaptedRequest:
                     new = {last}
                 else:
                     learned.unsure |= new
+            elif self._mismatches and self._left_out & _OWNED:
+                new = self._left_out & _OWNED - self._learned().unsure
+                self._learned().unsure |= new
+                self._reason = "part of the history belongs to another provider"
             elif self._trial == _FILES:
                 self._learned().good_files |= self._kept_files
             elif self._trial is not None:

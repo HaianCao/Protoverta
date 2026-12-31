@@ -275,6 +275,34 @@ def _codex_output(item: dict[str, Any], target: Protocol) -> Any:
     return output if isinstance(output, str | list) else as_json(output)
 
 
+def _agent_message(item: dict[str, Any], target: Protocol) -> dict[str, Any]:
+    author = text_or_empty(item.get("author")) or "another agent"
+    blocks = _codex_content(item.get("content"), target)
+    label = {"type": "input_text", "text": f"[Message from {author}]"}
+    return {"type": "message", "role": "user", "content": [label, *(blocks if isinstance(blocks, list) else [])]}
+
+
+def portable_codex_item(item: dict[str, Any]) -> dict[str, Any]:
+    """The item in a form every Responses server reads.
+
+    Kinds of calls that only some servers know become function calls, and tool
+    input that a model wrote as broken JSON becomes valid.
+    """
+    kind = item.get("type")
+    call_id = item.get("call_id") or item.get("id")
+    if kind == "agent_message":
+        return _agent_message(item, Protocol.RESPONSES)
+    if kind == "function_call":
+        return {**item, "arguments": valid_arguments(item.get("arguments"))}
+    if not isinstance(call_id, str):
+        return item
+    if kind in ("custom_tool_call", "local_shell_call", "tool_search_call"):
+        return _codex_call(item, call_id, custom=False)
+    if kind in ("custom_tool_call_output", "local_shell_call_output", "tool_search_output"):
+        return {"type": "function_call_output", "call_id": call_id, "output": _codex_output(item, Protocol.RESPONSES)}
+    return item
+
+
 def _codex_items(value: list[Any], target: Protocol, *, custom: bool, search: bool) -> list[Any]:
     calls = {"function_call", "custom_tool_call", "local_shell_call"}
     results = {"function_call_output", "custom_tool_call_output", "local_shell_call_output"}
@@ -309,14 +337,7 @@ def _codex_items(value: list[Any], target: Protocol, *, custom: bool, search: bo
                 label = {"type": "input_text", "text": "[Result of an earlier tool call]"}
                 items.append({"type": "message", "role": "user", "content": [label, *blocks]})
         elif kind == "agent_message":
-            label = {
-                "type": "input_text",
-                "text": f"[Message from {text_or_empty(item.get('author')) or 'another agent'}]",
-            }
-            blocks = _codex_content(item.get("content"), target)
-            items.append(
-                {"type": "message", "role": "user", "content": [label, *(blocks if isinstance(blocks, list) else [])]}
-            )
+            items.append(_agent_message(item, target))
         elif kind in ("compaction", "compaction_summary", "context_compaction"):
             raise UnsupportedFeatureError("compaction")
         elif kind not in _LEFT_OUT:
@@ -486,7 +507,10 @@ def _claude_messages(value: list[Any], target: Protocol) -> list[Any]:
                 if call_id is not None:
                     blocks.append(result)
                 else:
-                    blocks += [note_block("[Result of an earlier tool call]"), *claude_blocks(result["content"])]
+                    blocks += [
+                        note_block("[Result of an earlier tool call]"),
+                        *claude_blocks(result["content"] or None),
+                    ]
             else:
                 blocks += claude_blocks([block])
         if blocks or not content:
@@ -545,7 +569,7 @@ def _is_portable(schema: Any) -> bool:
 
 
 def prepare_claude_request(body: dict[str, Any], target: Protocol = Protocol.CHAT) -> dict[str, Any]:
-    """Claude Code's request with only what Chat and Responses providers understand."""
+    """Claude Code's request with only what other providers understand."""
     result = copy.deepcopy(_fields(body, *_CLAUDE_FIELDS))
     system = result.get("system")
     if isinstance(system, list):
@@ -573,7 +597,7 @@ def prepare_claude_request(body: dict[str, Any], target: Protocol = Protocol.CHA
             result["output_config"] = kept
     stops = result.pop("stop_sequences", None)
     # Responses has no such setting; Chat accepts up to four.
-    if target == Protocol.CHAT and isinstance(stops, list):
+    if target != Protocol.RESPONSES and isinstance(stops, list):
         stops = [stop for stop in stops if isinstance(stop, str) and stop][:4]
         if stops:
             result["stop_sequences"] = stops

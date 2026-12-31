@@ -43,6 +43,9 @@ FEATURES = FEATURES | {"temperature"}
 FEATURES = FEATURES | {"frequency_penalty", "presence_penalty"}
 FEATURES = FEATURES | {"text_logprobs"}
 
+#: The CLIs whose requests the gateway can adapt; ``strict`` is any other client.
+CLIENT_PROFILES = ("strict", "codex", "claude", "copilot")
+
 POLICY_VALUES = {
     "messages_usage_policy": ("strict", "deferred"),
     "upstream_reasoning": ("provider_default", "disabled", "openrouter_disabled"),
@@ -86,7 +89,7 @@ class RouteCapabilityRecord:
         object.__setattr__(self, "protocol", record.protocol)
         object.__setattr__(self, "source_protocol", Protocol(self.source_protocol))
         object.__setattr__(self, "features", record.features)
-        if type(self.streaming) is not bool or self.client_profile not in ("strict", "codex", "claude"):
+        if type(self.streaming) is not bool or self.client_profile not in CLIENT_PROFILES:
             raise ValueError("route requires a boolean streaming mode and known client profile")
         if not isinstance(self.verified_with, str) or not self.verified_with.strip():
             raise ValueError("route evidence must record tested core/client versions")
@@ -472,7 +475,7 @@ class CapabilityRegistry:
             not isinstance(model, str)
             or not model
             or type(streaming) is not bool
-            or client_profile not in ("strict", "codex", "claude")
+            or client_profile not in CLIENT_PROFILES
         ):
             raise ValueError("invalid exact route selector")
         requested = frozenset(features)

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from .core import ConversionError, Protocol, _check_function_names
 from .json_wire import decode_json
 from .lenient_stream import LenientDecoder, answer_events, json_answer, native_events
+from .native_answer import AnswerCompleter
 from .resources import StreamLimits
 from .sse import SSEEvent, SSEParser, encode_sse
 from .stream_encoder import StreamEncoder
@@ -46,7 +47,16 @@ class _MessagesOrder:
 
     def feed(self, delta: Delta) -> list[Delta]:
         if delta.kind == "start":
-            return [replace(delta, input_tokens=0, output_tokens=0)]
+            return [
+                replace(
+                    delta,
+                    input_tokens=0,
+                    output_tokens=0,
+                    cached_input_tokens=None,
+                    cache_creation_input_tokens=None,
+                    reasoning_output_tokens=None,
+                )
+            ]
         if delta.kind == "finish":
             if self.blocks:
                 raise StreamError("Messages conversion finished with queued blocks")
@@ -85,6 +95,10 @@ class _MessagesOrder:
                 break
             self.blocks.popleft()
         return ready
+
+
+def _completed(completer: AnswerCompleter, events: Iterable[SSEEvent]) -> list[SSEEvent]:
+    return [complete for event in events for complete in completer.feed(event)]
 
 
 class StreamTranscoder:
@@ -129,6 +143,7 @@ class StreamTranscoder:
             )
         self.order = _MessagesOrder(max_pending_bytes) if cross_messages else None
         self.lenient = decoder
+        self.completer = None if decoder is None else AnswerCompleter(self.source)
         self.parser = SSEParser(errors="strict" if decoder is None else "replace")
         #: The start of a body that is not a stream; None once events were seen.
         self.plain: bytearray | None = None if decoder is None else bytearray()
@@ -175,9 +190,10 @@ class StreamTranscoder:
 
     def _parse(self, chunk: bytes) -> list[SSEEvent]:
         try:
-            return self.parser.feed(chunk)
+            events = self.parser.feed(chunk)
         except (UnicodeError, ValueError) as exc:
             raise StreamError(str(exc)) from exc
+        return events if self.completer is None else _completed(self.completer, events)
 
     def _translate(self, events: Iterable[SSEEvent]) -> bytes:
         output = bytearray()
@@ -226,9 +242,13 @@ class StreamTranscoder:
         if self._closed:
             raise StreamError("stream already finished")
         tail = b""
-        if self.lenient is not None:
+        if self.completer is not None:
             # Some servers close without the blank line that ends an event.
-            answer = answer_events(json_answer(bytes(self.plain)), self.source) if self.plain else self._parse(b"\n\n")
+            answer = (
+                answer_events(json_answer(bytes(self.plain)), self.source)
+                if self.plain
+                else [*self._parse(b"\n\n"), *self.completer.finish()]
+            )
             tail = self._translate(answer)
         try:
             self.parser.finish(strict=True)
@@ -243,10 +263,15 @@ class StreamTranscoder:
 
 
 class _LifecycleValidator:
-    """Check native stream lifecycle without interpreting feature payloads."""
+    """Check native stream lifecycle without interpreting feature payloads.
 
-    def __init__(self, protocol: Protocol | str) -> None:
+    With ``tolerant``, deviations that no coding CLI minds are accepted: missing or
+    repeated sequence numbers and a missing ``response.created``.
+    """
+
+    def __init__(self, protocol: Protocol | str, *, tolerant: bool = False) -> None:
         self.protocol = Protocol(protocol)
+        self.tolerant = tolerant
         self.started = False
         self.ended = False
         self.sequence = -1
@@ -266,14 +291,14 @@ class _LifecycleValidator:
 
     def _upstream_failure(self, body: dict[str, Any], kind: str | None) -> None:
         if self.protocol == Protocol.RESPONSES:
-            if "sequence_number" in body:
-                sequence = self._index(body, "sequence_number")
-                if sequence <= self.sequence:
-                    raise StreamError("Responses sequence_number did not increase")
-                self.sequence = sequence
+            self._check_sequence(body)
             if kind == "response.failed":
                 response = body.get("response")
-                if not self.started or not isinstance(response, dict) or response.get("status") != "failed":
+                if (
+                    not (self.started or self.tolerant)
+                    or not isinstance(response, dict)
+                    or response.get("status") != "failed"
+                ):
                     raise StreamError("Responses failure event disagrees with lifecycle")
                 self.ended = True
             elif self.upstream_error:
@@ -284,6 +309,14 @@ class _LifecycleValidator:
             # Messages has no epilogue after `error`; Chat may end with [DONE].
             self.ended = self.protocol == Protocol.MESSAGES
         self.upstream_error = True
+
+    def _check_sequence(self, body: dict[str, Any]) -> None:
+        if self.tolerant or "sequence_number" not in body:  # Some compatible servers do not number events.
+            return
+        sequence = self._index(body, "sequence_number")
+        if sequence <= self.sequence:
+            raise StreamError("Responses sequence_number did not increase")
+        self.sequence = sequence
 
     def _index(self, body: dict[str, Any], field: str) -> int:
         value = body.get(field)
@@ -339,6 +372,8 @@ class _LifecycleValidator:
                     raise StreamError("invalid native Chat choice")
                 index = self._index(choice, "index")
                 if index in self.finished_choices:
+                    if self.tolerant:
+                        continue
                     delta = choice.get("delta")
                     if (
                         isinstance(delta, dict)
@@ -398,11 +433,9 @@ class _LifecycleValidator:
             return
         if not kind.startswith("response."):
             return  # Provider notices such as keepalives and rate limits.
-        if "sequence_number" in body:  # Some compatible servers do not number events.
-            sequence = self._index(body, "sequence_number")
-            if sequence <= self.sequence:
-                raise StreamError("Responses sequence_number did not increase")
-            self.sequence = sequence
+        self._check_sequence(body)
+        if self.tolerant and kind != "response.created":
+            self.started = True
         if kind == "response.created":
             if self.started:
                 raise StreamError("duplicate response.created")
@@ -425,7 +458,8 @@ class _LifecycleValidator:
         elif kind in {"response.completed", "response.incomplete"}:
             response = body.get("response")
             expected = "completed" if kind == "response.completed" else "incomplete"
-            if self.open_items or not isinstance(response, dict) or response.get("status") != expected:
+            cut_off = self.tolerant and expected == "incomplete"
+            if self.open_items and not cut_off or not isinstance(response, dict) or response.get("status") != expected:
                 raise StreamError("Responses terminal event disagrees with lifecycle")
             if (
                 kind == "response.incomplete"
@@ -445,6 +479,9 @@ class StreamValidator:
 
     Unlike cross-protocol decoding, native forwarding can carry thinking,
     multimodal and hosted-tool events without interpreting their contents.
+
+    With ``tolerant``, for the coding CLIs, a whole JSON answer becomes a stream, small
+    deviations are accepted and missing fields are added (:mod:`protoverta.native_answer`).
     """
 
     def __init__(
@@ -455,13 +492,14 @@ class StreamValidator:
         max_stream_items: int = 1024,
         max_tool_argument_bytes: int = 8 * 1024 * 1024,
         event_guard: Callable[[SSEEvent], object] | None = None,
-        whole_answers: bool = False,
+        tolerant: bool = False,
     ) -> None:
-        self.parser = SSEParser()
+        self.parser = SSEParser(errors="replace" if tolerant else "strict")
         #: The body of a server that ignored ``stream: true``; None once events were seen.
-        self.plain: bytearray | None = bytearray() if whole_answers else None
+        self.plain: bytearray | None = bytearray() if tolerant else None
         self.reads_whole = False
-        self.decoder = _LifecycleValidator(protocol)
+        self.completer = AnswerCompleter(protocol) if tolerant else None
+        self.decoder = _LifecycleValidator(protocol, tolerant=tolerant)
         self.limits = StreamLimits(max_stream_bytes, max_stream_items, max_tool_argument_bytes)
         self._terminal = b""
         self._closed = False
@@ -479,16 +517,21 @@ class StreamValidator:
             if self.reads_whole or not start:
                 return b""
             chunk, self.plain = bytes(self.plain), None
+        return self._forward(self._parse(chunk))
+
+    def _parse(self, chunk: bytes) -> list[SSEEvent]:
         try:
             events = self.parser.feed(chunk)
         except (UnicodeError, ValueError) as exc:
             raise StreamError(str(exc)) from exc
-        return self._forward(events)
+        return events if self.completer is None else _completed(self.completer, events)
 
     def _forward(self, events: Iterable[SSEEvent]) -> bytes:
         output = bytearray()
         for event in events:
             self.limits.observe(event)
+            if self.completer is not None and self.decoder.ended:
+                continue  # Nothing after the end changes the answer.
             self.decoder.feed(event)
             if self.event_guard is not None:
                 try:
@@ -510,7 +553,11 @@ class StreamValidator:
             raise StreamError("stream already finished")
         tail = b""
         if self.plain is not None and self.plain.strip():
-            tail = self._forward(native_events(json_answer(bytes(self.plain)), self.decoder.protocol))
+            events = native_events(json_answer(bytes(self.plain)), self.decoder.protocol)
+            tail = self._forward(events if self.completer is None else _completed(self.completer, events))
+        elif self.completer is not None:
+            # The last event may lack its blank line.
+            tail = self._forward([*self._parse(b"\n\n"), *self.completer.finish()])
         try:
             self.parser.finish(strict=True)
         except (UnicodeError, ValueError) as exc:

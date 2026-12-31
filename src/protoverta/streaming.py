@@ -483,16 +483,12 @@ class StreamDecoder:
                     raise UnsupportedStreamFeatureError("refusal")
                 continue
             if field not in {"role", "content", "tool_calls"} and (
-                field not in {"refusal", "annotations", "reasoning", "reasoning_content", "reasoning_details"}
+                field not in {"annotations", "reasoning", "reasoning_content", "reasoning_details"}
                 or value not in (None, "", [])
             ):
                 raise StreamError(f"unsupported Chat delta field: {field}")
         if delta.get("role") not in (None, "assistant"):
             raise StreamError("Chat delta has a non-assistant role")
-        if delta.get("refusal") is not None and not isinstance(delta["refusal"], str):
-            raise StreamError("Chat refusal must be a string or null")
-        if delta.get("refusal"):
-            raise UnsupportedStreamFeatureError("refusal")
         if delta.get("audio") or delta.get("function_call"):
             raise StreamError("unsupported Chat delta field")
         content = delta.get("content")
@@ -888,7 +884,10 @@ class StreamDecoder:
         item_type, item_id = added
         item = _obj(body.get("item"), "completed output item")
         _response_item(item)
-        if item.get("id") != item_id or item.get("status") not in ("completed", "incomplete"):
+        status = item.get("status")
+        if status is None and item_type == "omitted":
+            status = "completed"  # OpenAI itself gives reasoning items no status.
+        if item.get("id") != item_id or status not in ("completed", "incomplete"):
             raise StreamError("Responses output item identity/status changed")
         if item_type == "omitted":
             if item.get("type") != "reasoning":

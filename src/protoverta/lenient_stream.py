@@ -24,9 +24,11 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .chat_compat import call_arguments
+from .chat_compat import call_arguments, message_delta
+from .cli_requests import scrub_unicode
 from .core import ConversionError, Protocol, _arguments
 from .errors import UnsupportedFeatureError
+from .half_characters import HalfCharacters
 from .json_wire import decode_json
 from .sse import SSEEvent
 from .streaming import (
@@ -69,6 +71,14 @@ def _once_decoded(raw: str) -> str:
     return inner if isinstance(inner, str) and _is_object(inner) else raw
 
 
+def _same_input(first: str, second: str) -> bool:
+    """Whether two JSON texts hold the same tool input."""
+    try:
+        return bool(json.loads(first) == json.loads(second))
+    except (ValueError, RecursionError):
+        return first == second
+
+
 def _argument_text(value: Any) -> str:
     """Tool input as JSON text; some servers send the object itself."""
     if value is None:
@@ -84,32 +94,6 @@ def _plain_text(value: Any) -> str:
         return ""
     texts = (block.get("text") for block in value if isinstance(block, dict))
     return "".join(text for text in texts if isinstance(text, str))
-
-
-class _Halves:
-    """Joins emoji that a server cut in half between two events.
-
-    JavaScript counts an emoji as two characters, so a router that splits text
-    by length leaves half of it in each event, which no UTF-8 encoder accepts.
-    """
-
-    def __init__(self) -> None:
-        self.waiting: dict[tuple[str | int, ...], str] = {}
-
-    def mend(self, value: Any, path: tuple[str | int, ...] = ()) -> Any:
-        if isinstance(value, dict):
-            return {self._text(key, ()): self.mend(item, (*path, key)) for key, item in value.items()}
-        if isinstance(value, list):
-            return [self.mend(item, (*path, index)) for index, item in enumerate(value)]
-        return self._text(value, path) if isinstance(value, str) else value
-
-    def _text(self, text: str, path: tuple[str | int, ...]) -> str:
-        first = self.waiting.pop(path, "")
-        if first and "\udc00" <= text[:1] <= "\udfff":
-            text = first + text
-        if path and "\ud800" <= text[-1:] <= "\udbff":
-            self.waiting[path], text = text[-1], text[:-1]
-        return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def _dict(value: Any) -> dict[str, Any]:
@@ -158,7 +142,7 @@ class LenientDecoder(StreamDecoder):
         self.requested_model = model
         self.tool_names = frozenset(tool_names)
         self.call_ids = set(used_call_ids)
-        self.halves = _Halves()
+        self.halves = HalfCharacters()
         self.partials: dict[int, _Partial] = {}
         #: Arguments held back: they opened with a quote, so they may be encoded twice.
         self.quoted: dict[int, str] = {}
@@ -167,6 +151,8 @@ class LenientDecoder(StreamDecoder):
         #: Whitespace that is only worth sending when text follows it.
         self.blank = ""
         self.text_open = False
+        #: Whether the answer had text, shown or still held back.
+        self.said = False
         #: Text already sent per Responses (output, content) index.
         self.sent: dict[tuple[int, int], str] = {}
         self.latest = 0
@@ -236,6 +222,7 @@ class LenientDecoder(StreamDecoder):
     def _say(self, text: str) -> list[Delta]:
         """Answer text, after reasoning and tool calls written into it are set apart."""
         deltas: list[Delta] = []
+        self.said = self.said or bool(text.strip())
         if self.thoughts is not None and text:
             thought, text = self.thoughts.feed(text)
             deltas = self._think(thought) if thought.strip() else []
@@ -410,7 +397,9 @@ class LenientDecoder(StreamDecoder):
         if choice.get("error"):
             raise self._error(choice)
         deltas = self._begin(body.get("model"))
-        delta = _dict(choice.get("delta")) or _dict(choice.get("message"))
+        delta = _dict(choice.get("delta"))
+        if not delta and not (self.said or self.saw_tool or self.partials):
+            delta = message_delta(choice.get("message"))  # Some servers repeat the whole answer in the last chunk.
         thought = next((delta[key] for key in ("reasoning_content", "reasoning") if delta.get(key)), None)
         if thought is not None or delta.get("reasoning_details"):
             deltas += self._think(thought)
@@ -547,16 +536,35 @@ class LenientDecoder(StreamDecoder):
             deltas += self._argue(index, _argument_text(item.get("arguments")))
         return deltas + self._end(index, truncated=item.get("status") == "incomplete")
 
+    def _listed_call(self, item: dict[str, Any]) -> list[Delta]:
+        """A call of the final list: the rest of one that was streamed, or one that only the list has.
+
+        The IDs may differ between the two, and no call must run twice.
+        """
+        name = self._tool_name(item.get("name"))
+        arguments = call_arguments(_once_decoded(_argument_text(item.get("arguments"))))
+        same = [index for index, tool in self.tools.items() if tool.call_id == item.get("call_id")] or [
+            index
+            for index, tool in self.tools.items()
+            if tool.name == name
+            and (not tool.closed or _same_input(call_arguments(_once_decoded(tool.arguments)), arguments))
+        ]
+        if same:
+            return self._output_item(same[0], item)
+        return self._output_item(max(self.tools, default=-1) + 1, item) if _is_object(arguments) else []
+
     def _finish_output(self, response: dict[str, Any], kind: str) -> list[Delta]:
         if response.get("error"):
             raise self._error(response)
         deltas = self._begin(response.get("model"))
         output = response.get("output")
-        streamed = self.saw_text or self.saw_tool
+        said, streamed = self.said, self.said or self.saw_tool
         for index, item in enumerate(output if isinstance(output, list) else []):
-            # Only a server that streamed no items needs its final list read.
-            if not streamed or index in self.tools:
-                deltas += self._output_item(index, _dict(item))
+            item = _dict(item)
+            if streamed and item.get("type") == "function_call":
+                deltas += self._listed_call(item)
+            elif not streamed or item.get("type") == "message" and not said:
+                deltas += self._output_item(index, item)
         self._usage(response.get("usage"))
         self._tier(response.get("service_tier"))
         if kind == "response.incomplete" or response.get("status") == "incomplete":
@@ -605,7 +613,7 @@ def _message_events(body: dict[str, Any]) -> list[dict[str, Any]]:
                 deltas.append({"type": "signature_delta", "signature": block["signature"]})
             block = {**block, "thinking": "", "signature": ""}
         elif kind == "tool_use":
-            deltas = [{"type": "input_json_delta", "partial_json": json.dumps(block.get("input") or {})}]
+            deltas = [{"type": "input_json_delta", "partial_json": _argument_text(block.get("input") or {})}]
             block = {**block, "input": {}}
         events.append({"type": "content_block_start", "index": index, "content_block": block})
         events += [{"type": "content_block_delta", "index": index, "delta": delta} for delta in deltas]
@@ -635,10 +643,9 @@ def _chat_events(body: dict[str, Any]) -> list[dict[str, Any]]:
         message = choice.get("message") if isinstance(choice, dict) else None
         if not isinstance(message, dict):
             raise StreamError("the provider sent an answer without a message")
-        delta = dict(message)
-        if isinstance(delta.get("tool_calls"), list):
-            delta["tool_calls"] = [{"index": index, **call} for index, call in enumerate(delta["tool_calls"])]
-        choices.append({**choice, "delta": delta, "finish_reason": choice.get("finish_reason") or "stop"})
+        choices.append(
+            {**choice, "delta": message_delta(message), "finish_reason": choice.get("finish_reason") or "stop"}
+        )
         del choices[-1]["message"]
     return [{**body, "object": "chat.completion.chunk", "choices": choices}]
 
@@ -706,8 +713,8 @@ def json_answer(raw: bytes) -> dict[str, Any]:
     if raw.lstrip()[:1] == b"<":
         raise UpstreamReportedError("the provider sent a web page instead of an answer")
     try:
-        body = decode_json(raw)
-    except ConversionError as exc:
+        body = decode_json(scrub_unicode(raw))
+    except (ConversionError, ValueError, RecursionError) as exc:
         raise StreamError("the provider sent neither a stream nor valid JSON") from exc
     if not isinstance(body, dict):
         raise StreamError("the provider sent an answer that is not a JSON object")

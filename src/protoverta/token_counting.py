@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener
 
+from .compression import uncompressed
 from .context import TokenCount, _has_media, assess_context
 from .core import Protocol, convert_request
 from .discovery import USER_AGENT, _NoRedirect
@@ -106,7 +107,7 @@ class NativeTokenCounter:
         )
         attach_budget(request, budget)
         try:
-            with self.open(request, timeout=budget.remaining()) as response:
+            with uncompressed(self.open(request, timeout=budget.remaining())) as response:
                 raw = bytearray()
                 while len(raw) <= 65536:
                     chunk = budget.read(response, min(4096, 65537 - len(raw)), streaming=True)

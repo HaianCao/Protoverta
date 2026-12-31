@@ -83,6 +83,11 @@ def check_route(
     ):
         raise ValueError("invalid exact model or probe case selection")
     results: list[CheckResult] = []
+    # A CLI shows or ignores reasoning in its own API; only the strict profile refuses it.
+    if config.client_profile == "strict":
+        reading = {"public_reasoning": config.public_reasoning, "omit_reasoning": False}
+    else:
+        reading = {"public_reasoning": False, "omit_reasoning": True}
     with _listener(config, upstream_open) as base:
         opener = build_opener(ProxyHandler({}), DeadlineHTTPHandler())
         for case in cases:
@@ -92,7 +97,7 @@ def check_route(
             body: dict[str, Any] = {
                 "model": model,
                 "messages": [{"role": "user", "content": "Reply with exactly " + nonce}],
-                "max_tokens": 96,
+                "max_tokens": 1024,  # Models that reason first need more than the short answer.
             }
 
             # Streaming probes return the decoded deltas, JSON probes the decoded result.
@@ -124,7 +129,7 @@ def check_route(
                 if len(raw) > 2 * 1024 * 1024:
                     raise ValueError("probe response budget exceeded")
                 if value.get("stream"):
-                    parser, decoder = SSEParser(), StreamDecoder(source, public_reasoning=config.public_reasoning)
+                    parser, decoder = SSEParser(), StreamDecoder(source, **reading)
                     deltas = [delta for event in parser.feed(bytes(raw)) for delta in decoder.feed(event)]
                     parser.finish(strict=True)
                     decoder.finish()
@@ -135,7 +140,7 @@ def check_route(
                     ):
                         raise ValueError("stream did not preserve synthetic nonce")
                     return deltas
-                result = _decode_result(json.loads(raw), source, public_reasoning=config.public_reasoning)
+                result = _decode_result(json.loads(raw), source, **reading)
                 if result.finish_reason == "length":
                     raise _IncompleteCheck()
                 return result
