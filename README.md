@@ -24,12 +24,14 @@ One Gateway. Any Protocol. Any Model.
 
 Protoverta converts requests, responses and streams between OpenAI Chat Completions, Anthropic Messages and OpenAI Responses. Use it as a Python library, or run it as a local HTTP gateway in front of any provider.
 
-**To use Codex or Claude Code with another provider**, install a launcher. It sets up and runs Protoverta for you:
+**To use Codex, Claude Code, Copilot CLI or Antigravity CLI with another provider**, install a launcher. It sets up and runs Protoverta for you:
 
 | Launcher | Runs | Command |
 | --- | --- | --- |
 | [CodexApter](https://github.com/HaianCao/CodexApter) | OpenAI Codex CLI | `codex-ca` |
 | [ClaudApter](https://github.com/HaianCao/ClaudApter) | Claude Code | `claude-ca` |
+| [CopilApter](https://github.com/HaianCao/CopilApter) | GitHub Copilot CLI | `copilot-ca` |
+| [AntigravApter](https://github.com/HaianCao/AntigravApter) | Google Antigravity CLI | `agy-ca` |
 
 ## What it converts
 
